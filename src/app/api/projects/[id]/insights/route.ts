@@ -20,31 +20,34 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  const db = getDb();
+  const db = await getDb();
   const dimMap = new Map(full.dimensions.map((d) => [d.id, d.name]));
 
-  const themeRows = db
-    .prepare(
-      `SELECT * FROM themes WHERE project_id = ? AND merged_into_id IS NULL ORDER BY is_excluded ASC, frequency_count DESC`
-    )
-    .all(id) as Array<Record<string, unknown>>;
+  const themeRows = await db.queryAll(
+    `SELECT * FROM themes WHERE project_id = ? AND merged_into_id IS NULL ORDER BY is_excluded ASC, frequency_count DESC`,
+    id
+  );
 
-  const themes = themeRows.map((t) => {
-    const evRows = db
-      .prepare("SELECT * FROM theme_evidence WHERE theme_id = ? ORDER BY created_at DESC")
-      .all(String(t.id)) as Array<Record<string, unknown>>;
-    return {
+  const themes = [];
+  for (const t of themeRows) {
+    const evRows = await db.queryAll(
+      "SELECT * FROM theme_evidence WHERE theme_id = ? ORDER BY created_at DESC",
+      String(t.id)
+    );
+    themes.push({
       id: String(t.id),
       project_id: String(t.project_id),
       name: String(t.name),
       description: String(t.description ?? ""),
       dimension_id: t.dimension_id ? String(t.dimension_id) : null,
-      dimension_name: t.dimension_id ? dimMap.get(String(t.dimension_id)) ?? null : null,
+      dimension_name: t.dimension_id
+        ? dimMap.get(String(t.dimension_id)) ?? null
+        : null,
       is_excluded: Boolean(t.is_excluded),
       frequency_count: Number(t.frequency_count ?? 0),
       respondent_percentage: Number(t.respondent_percentage ?? 0),
@@ -56,12 +59,13 @@ export async function GET(
         respondent_code: String(e.respondent_code),
         created_at: String(e.created_at),
       })),
-    };
-  });
+    });
+  }
 
-  const insightRows = db
-    .prepare("SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC")
-    .all(id) as Array<Record<string, unknown>>;
+  const insightRows = await db.queryAll(
+    "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+    id
+  );
 
   const insights = insightRows.map((i) => ({
     id: String(i.id),
@@ -79,10 +83,10 @@ export async function GET(
     created_at: String(i.created_at),
   }));
 
-  const stats = computeDescriptiveStats(id);
+  const stats = await computeDescriptiveStats(id);
 
   return NextResponse.json({
-    aiConfigured: isAiConfigured(),
+    aiConfigured: await isAiConfigured(),
     stats,
     themes,
     insights,
@@ -98,7 +102,7 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -157,7 +161,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -171,92 +175,117 @@ export async function PATCH(
     );
   }
 
-  const db = getDb();
+  const db = await getDb();
   const ts = nowIso();
   const d = parsed.data;
-  const totalSubs = Math.max(
-    1,
-    (
-      db
-        .prepare("SELECT COUNT(*) as c FROM submissions WHERE project_id = ?")
-        .get(id) as { c: number }
-    ).c
+  const subCntRow = await db.queryOne<{ c: number }>(
+    "SELECT COUNT(*) as c FROM submissions WHERE project_id = ?",
+    id
   );
+  const totalSubs = Math.max(1, Number(subCntRow?.c ?? 1));
 
   if (d.action === "rename_theme") {
-    db.prepare(
+    await db.execute(
       `UPDATE themes SET name = ?, description = COALESCE(?, description), updated_at = ?
-       WHERE id = ? AND project_id = ?`
-    ).run(d.name.trim(), d.description ?? null, ts, d.themeId, id);
+       WHERE id = ? AND project_id = ?`,
+      d.name.trim(),
+      d.description ?? null,
+      ts,
+      d.themeId,
+      id
+    );
     return NextResponse.json({ ok: true });
   }
 
   if (d.action === "toggle_exclude_theme") {
-    db.prepare(
-      `UPDATE themes SET is_excluded = ?, updated_at = ? WHERE id = ? AND project_id = ?`
-    ).run(d.isExcluded ? 1 : 0, ts, d.themeId, id);
+    await db.execute(
+      `UPDATE themes SET is_excluded = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
+      d.isExcluded ? 1 : 0,
+      ts,
+      d.themeId,
+      id
+    );
     return NextResponse.json({ ok: true });
   }
 
   if (d.action === "merge_themes") {
     if (d.sourceThemeId === d.targetThemeId) {
-      return NextResponse.json({ error: "Cannot merge a theme into itself" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Cannot merge a theme into itself" },
+        { status: 400 }
+      );
     }
-    db.prepare("UPDATE theme_evidence SET theme_id = ? WHERE theme_id = ?").run(
-      d.targetThemeId,
-      d.sourceThemeId
+    await db.batch([
+      {
+        sql: "UPDATE theme_evidence SET theme_id = ? WHERE theme_id = ?",
+        params: [d.targetThemeId, d.sourceThemeId],
+      },
+      {
+        sql: "UPDATE themes SET merged_into_id = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+        params: [d.targetThemeId, ts, d.sourceThemeId, id],
+      },
+    ]);
+    const freqRow = await db.queryOne<{ c: number }>(
+      "SELECT COUNT(DISTINCT submission_id) as c FROM theme_evidence WHERE theme_id = ?",
+      d.targetThemeId
     );
-    db.prepare("UPDATE themes SET merged_into_id = ?, updated_at = ? WHERE id = ? AND project_id = ?").run(
-      d.targetThemeId,
-      ts,
-      d.sourceThemeId,
-      id
-    );
-    const freq = (
-      db
-        .prepare("SELECT COUNT(DISTINCT submission_id) as c FROM theme_evidence WHERE theme_id = ?")
-        .get(d.targetThemeId) as { c: number }
-    ).c;
+    const freq = Number(freqRow?.c ?? 0);
     const pct = Math.round((freq / totalSubs) * 1000) / 10;
-    db.prepare(
-      "UPDATE themes SET frequency_count = ?, respondent_percentage = ?, updated_at = ? WHERE id = ?"
-    ).run(freq, pct, ts, d.targetThemeId);
+    await db.execute(
+      "UPDATE themes SET frequency_count = ?, respondent_percentage = ?, updated_at = ? WHERE id = ?",
+      freq,
+      pct,
+      ts,
+      d.targetThemeId
+    );
     return NextResponse.json({ ok: true });
   }
 
   if (d.action === "split_theme") {
     const newThemeId = newId();
-    db.prepare(
+    await db.execute(
       `INSERT INTO themes (id, project_id, workspace_id, name, description, is_excluded, frequency_count, respondent_percentage, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'Split sub-theme created by researcher.', 0, 0, 0, ?, ?)`
-    ).run(newThemeId, id, session.workspace.id, d.newThemeName.trim(), ts, ts);
+       VALUES (?, ?, ?, ?, 'Split sub-theme created by researcher.', 0, 0, 0, ?, ?)`,
+      newThemeId,
+      id,
+      session.workspace.id,
+      d.newThemeName.trim(),
+      ts,
+      ts
+    );
 
-    for (const evId of d.evidenceIds) {
-      db.prepare("UPDATE theme_evidence SET theme_id = ? WHERE id = ? AND theme_id = ?").run(
-        newThemeId,
-        evId,
-        d.themeId
-      );
-    }
+    await db.batch(
+      d.evidenceIds.map((evId) => ({
+        sql: "UPDATE theme_evidence SET theme_id = ? WHERE id = ? AND theme_id = ?",
+        params: [newThemeId, evId, d.themeId],
+      }))
+    );
 
     for (const tid of [d.themeId, newThemeId]) {
-      const freq = (
-        db
-          .prepare("SELECT COUNT(DISTINCT submission_id) as c FROM theme_evidence WHERE theme_id = ?")
-          .get(tid) as { c: number }
-      ).c;
+      const freqRow = await db.queryOne<{ c: number }>(
+        "SELECT COUNT(DISTINCT submission_id) as c FROM theme_evidence WHERE theme_id = ?",
+        tid
+      );
+      const freq = Number(freqRow?.c ?? 0);
       const pct = Math.round((freq / totalSubs) * 1000) / 10;
-      db.prepare(
-        "UPDATE themes SET frequency_count = ?, respondent_percentage = ?, updated_at = ? WHERE id = ?"
-      ).run(freq, pct, ts, tid);
+      await db.execute(
+        "UPDATE themes SET frequency_count = ?, respondent_percentage = ?, updated_at = ? WHERE id = ?",
+        freq,
+        pct,
+        ts,
+        tid
+      );
     }
     return NextResponse.json({ ok: true, newThemeId });
   }
 
   if (d.action === "verify_insight") {
-    db.prepare(
-      "UPDATE ai_insights SET is_verified = ? WHERE id = ? AND project_id = ?"
-    ).run(d.isVerified ? 1 : 0, d.insightId, id);
+    await db.execute(
+      "UPDATE ai_insights SET is_verified = ? WHERE id = ? AND project_id = ?",
+      d.isVerified ? 1 : 0,
+      d.insightId,
+      id
+    );
     return NextResponse.json({ ok: true });
   }
 

@@ -118,7 +118,44 @@ npx tsc --noEmit # Run strict TypeScript typecheck
 
 ---
 
-## Deployment (Vercel + Supabase)
+## Deployment
+
+### Cloudflare Workers (Recommended — `vinext` + D1 + R2)
+
+CCR Forms is pre-configured for **Cloudflare Workers** via `vinext` (`vite.config.ts` + `cloudflare.config.ts`) with native **Cloudflare D1** (`ccr-forms-db`) for relational persistence, **Cloudflare R2** (`ccr-forms-uploads`) for file uploads, and Workers Observability (logs & traces enabled).
+
+1. Authenticate the Cloudflare CLI:
+   ```bash
+   npx cf auth login
+   ```
+2. Provision the D1 database and R2 bucket (or let Cloudflare provision them):
+   ```bash
+   npx cf d1 create ccr-forms-db
+   npx cf r2 bucket create ccr-forms-uploads
+   npx cf d1 migrations apply ccr-forms-db --remote
+   ```
+   *(Note: The app also idempotently auto-bootstraps the schema on first request if D1 is empty.)*
+3. Build and deploy to Cloudflare Workers:
+   ```bash
+   npm run build:vinext
+   npm run deploy:vinext
+   ```
+4. Set your OpenAI API key securely as an encrypted Worker secret (never commit keys):
+   ```bash
+   npx wrangler secret put AI_API_KEY --name ccr-forms
+   ```
+   Or configure `AI_API_KEY` (and optional `AI_BASE_URL` / `AI_MODEL`) in **Cloudflare Dashboard → Workers & Pages → `ccr-forms` → Settings → Variables and Secrets**.
+5. For **Cloudflare Workers Builds (GitHub CI/CD)**: connect `the-meyiwa/ccr-forms-app`, set Build command to `npm run build:vinext` and Deploy command to `npm run deploy:vinext`, and bind `DB` (`ccr-forms-db`), `UPLOADS` (`ccr-forms-uploads`), and secret `AI_API_KEY`.
+
+### Local Workers Preview (`workerd` + local D1 & R2)
+
+```bash
+npm run dev:vinext    # Vite HMR dev server inside workerd (port 3001)
+npm run build:vinext  # Production Cloudflare Workers bundle
+npm run start:vinext  # Local Workers preview with simulated D1 & R2
+```
+
+### Vercel + Supabase (Alternative)
 
 1. Provision a Supabase project and apply `supabase/migrations/001_initial_schema.sql`.
 2. Connect this repository to Vercel.

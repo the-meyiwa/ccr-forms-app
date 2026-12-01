@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthSession } from "@/lib/auth";
-import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
 import { createProjectRecord, getFullProject } from "@/lib/db/projects";
 import { runResearchAssistantTurn } from "@/lib/ai/services/research-assistant";
 import { generateResearchReport } from "@/lib/ai/services/analysis-and-reports";
@@ -15,21 +15,20 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const db = getDb();
+  const db = await getDb();
   const url = new URL(req.url);
   const conversationId = url.searchParams.get("conversationId");
 
   const conversations = (
-    db
-      .prepare(
-        `SELECT ac.*, p.title as project_title
-         FROM assistant_conversations ac
-         LEFT JOIN projects p ON p.id = ac.project_id
-         WHERE ac.workspace_id = ?
-         ORDER BY ac.updated_at DESC
-         LIMIT 40`
-      )
-      .all(session.workspace.id) as Array<Record<string, unknown>>
+    await db.queryAll(
+      `SELECT ac.*, p.title as project_title
+       FROM assistant_conversations ac
+       LEFT JOIN projects p ON p.id = ac.project_id
+       WHERE ac.workspace_id = ?
+       ORDER BY ac.updated_at DESC
+       LIMIT 40`,
+      session.workspace.id
+    )
   ).map((c) => ({
     id: String(c.id),
     workspace_id: String(c.workspace_id),
@@ -45,11 +44,10 @@ export async function GET(req: Request) {
     const conv = conversations.find((c) => c.id === conversationId);
     if (conv) {
       messages = (
-        db
-          .prepare(
-            "SELECT * FROM assistant_messages WHERE conversation_id = ? ORDER BY created_at ASC"
-          )
-          .all(conversationId) as Array<Record<string, unknown>>
+        await db.queryAll(
+          "SELECT * FROM assistant_messages WHERE conversation_id = ? ORDER BY created_at ASC",
+          conversationId
+        )
       ).map((m) => ({
         id: String(m.id),
         conversation_id: String(m.conversation_id),
@@ -66,7 +64,7 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json({
-    aiConfigured: isAiConfigured(),
+    aiConfigured: await isAiConfigured(),
     conversations,
     messages,
   });
@@ -110,39 +108,46 @@ export async function POST(req: Request) {
       );
     }
 
-    const db = getDb();
+    const db = await getDb();
     const d = parsed.data;
 
     if (d.action === "delete_conversation") {
-      db.prepare(
-        "DELETE FROM assistant_conversations WHERE id = ? AND workspace_id = ?"
-      ).run(d.conversationId, session.workspace.id);
+      await db.execute(
+        "DELETE FROM assistant_conversations WHERE id = ? AND workspace_id = ?",
+        d.conversationId,
+        session.workspace.id
+      );
       return NextResponse.json({ ok: true });
     }
 
     if (d.action === "dismiss_action") {
-      db.prepare(
+      await db.execute(
         `UPDATE assistant_messages SET action_status = 'dismissed'
-         WHERE id = ? AND conversation_id IN (SELECT id FROM assistant_conversations WHERE workspace_id = ?)`
-      ).run(d.messageId, session.workspace.id);
+         WHERE id = ? AND conversation_id IN (SELECT id FROM assistant_conversations WHERE workspace_id = ?)`,
+        d.messageId,
+        session.workspace.id
+      );
       return NextResponse.json({ ok: true });
     }
 
     if (d.action === "execute_action") {
-      const msgRow = db
-        .prepare(
-          `SELECT am.*, ac.workspace_id
-           FROM assistant_messages am
-           JOIN assistant_conversations ac ON ac.id = am.conversation_id
-           WHERE am.id = ? AND ac.workspace_id = ?`
-        )
-        .get(d.messageId, session.workspace.id) as Record<string, unknown> | undefined;
+      const msgRow = await db.queryOne(
+        `SELECT am.*, ac.workspace_id
+         FROM assistant_messages am
+         JOIN assistant_conversations ac ON ac.id = am.conversation_id
+         WHERE am.id = ? AND ac.workspace_id = ?`,
+        d.messageId,
+        session.workspace.id
+      );
 
       if (!msgRow) {
         return NextResponse.json({ error: "Message not found" }, { status: 404 });
       }
       if (msgRow.action_status === "applied") {
-        return NextResponse.json({ error: "This action has already been applied." }, { status: 400 });
+        return NextResponse.json(
+          { error: "This action has already been applied." },
+          { status: 400 }
+        );
       }
 
       const proposal = safeJsonParse<AssistantActionProposal | null>(
@@ -150,7 +155,10 @@ export async function POST(req: Request) {
         null
       );
       if (!proposal) {
-        return NextResponse.json({ error: "No action attached to this message" }, { status: 400 });
+        return NextResponse.json(
+          { error: "No action attached to this message" },
+          { status: 400 }
+        );
       }
 
       const payload = { ...proposal.payload, ...(d.overridePayload ?? {}) };
@@ -163,7 +171,11 @@ export async function POST(req: Request) {
           collection_mode?: "form_only" | "conversational_only" | "both";
           default_interface?: "form" | "conversational";
           target_respondent_group?: string;
-          conversation_tone?: "neutral_academic" | "warm_empathetic" | "concise_direct" | "exploratory";
+          conversation_tone?:
+            | "neutral_academic"
+            | "warm_empathetic"
+            | "concise_direct"
+            | "exploratory";
           objectives?: Array<{ title: string; description?: string }>;
           dimensions?: Array<{
             name: string;
@@ -186,7 +198,7 @@ export async function POST(req: Request) {
           }>;
         };
 
-        const created = createProjectRecord({
+        const created = await createProjectRecord({
           workspaceId: session.workspace.id,
           userId: session.user.id,
           title: bp.title?.trim() || "AI Generated Research Project",
@@ -200,62 +212,86 @@ export async function POST(req: Request) {
           sections: bp.sections ?? [],
         });
 
-        resultMeta = { projectId: created.project.id, projectTitle: created.project.title };
+        resultMeta = {
+          projectId: created.project.id,
+          projectTitle: created.project.title,
+        };
       } else if (proposal.action_type === "add_questions") {
         const projectId = String(payload.project_id ?? "");
-        const full = getFullProject(projectId, session.workspace.id);
+        const full = await getFullProject(projectId, session.workspace.id);
         if (!full) {
-          return NextResponse.json({ error: "Target project not found" }, { status: 404 });
+          return NextResponse.json(
+            { error: "Target project not found" },
+            { status: 404 }
+          );
         }
         const sectionId = full.sections[full.sections.length - 1]?.id;
         if (!sectionId) {
-          return NextResponse.json({ error: "Project form has no section" }, { status: 400 });
+          return NextResponse.json(
+            { error: "Project form has no section" },
+            { status: 400 }
+          );
         }
-        const qs = (payload.questions as Array<{
-          type?: QuestionType;
-          title: string;
-          description?: string;
-          required?: boolean;
-          options?: string[];
-          validation?: Record<string, unknown>;
-        }>) ?? [];
+        const qs =
+          (payload.questions as Array<{
+            type?: QuestionType;
+            title: string;
+            description?: string;
+            required?: boolean;
+            options?: string[];
+            validation?: Record<string, unknown>;
+          }>) ?? [];
 
+        const stmts: Array<{ sql: string; params: SqlParam[] }> = [];
         let nextOrder = full.questions.length;
         for (const q of qs) {
           const qId = newId();
-          db.prepare(
-            `INSERT INTO questions (id, form_id, section_id, type, title, description, placeholder, required, order_index, validation_json)
-             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
-          ).run(
-            qId,
-            full.form.id,
-            sectionId,
-            q.type ?? "long_text",
-            q.title,
-            q.description ?? "",
-            q.required ? 1 : 0,
-            nextOrder++,
-            JSON.stringify(q.validation ?? {})
-          );
+          stmts.push({
+            sql: `INSERT INTO questions (id, form_id, section_id, type, title, description, placeholder, required, order_index, validation_json)
+                  VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+            params: [
+              qId,
+              full.form.id,
+              sectionId,
+              q.type ?? "long_text",
+              q.title,
+              q.description ?? "",
+              q.required ? 1 : 0,
+              nextOrder++,
+              JSON.stringify(q.validation ?? {}),
+            ],
+          });
           (q.options ?? []).forEach((opt, idx) => {
-            db.prepare(
-              `INSERT INTO question_options (id, question_id, label, value, order_index) VALUES (?, ?, ?, ?, ?)`
-            ).run(newId(), qId, opt, opt, idx);
+            stmts.push({
+              sql: `INSERT INTO question_options (id, question_id, label, value, order_index) VALUES (?, ?, ?, ?, ?)`,
+              params: [newId(), qId, opt, opt, idx],
+            });
           });
         }
-        db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(nowIso(), projectId);
+        stmts.push({
+          sql: "UPDATE projects SET updated_at = ? WHERE id = ?",
+          params: [nowIso(), projectId],
+        });
+        await db.batch(stmts);
         resultMeta = { projectId, addedCount: qs.length };
       } else if (proposal.action_type === "update_collection_mode") {
         const projectId = String(payload.project_id ?? "");
-        const full = getFullProject(projectId, session.workspace.id);
+        const full = await getFullProject(projectId, session.workspace.id);
         if (!full) {
-          return NextResponse.json({ error: "Target project not found" }, { status: 404 });
+          return NextResponse.json(
+            { error: "Target project not found" },
+            { status: 404 }
+          );
         }
         const mode = String(payload.collection_mode ?? "both");
         const def = String(payload.default_interface ?? "conversational");
-        db.prepare(
-          "UPDATE projects SET collection_mode = ?, default_interface = ?, updated_at = ? WHERE id = ?"
-        ).run(mode, def, nowIso(), projectId);
+        await db.execute(
+          "UPDATE projects SET collection_mode = ?, default_interface = ?, updated_at = ? WHERE id = ?",
+          mode,
+          def,
+          nowIso(),
+          projectId
+        );
         resultMeta = { projectId, collection_mode: mode };
       } else if (proposal.action_type === "generate_report") {
         const projectId = String(payload.project_id ?? "");
@@ -267,11 +303,12 @@ export async function POST(req: Request) {
         resultMeta = { projectId, reportId: generated.reportId };
       }
 
-      db.prepare("UPDATE assistant_messages SET action_status = 'applied' WHERE id = ?").run(
+      await db.execute(
+        "UPDATE assistant_messages SET action_status = 'applied' WHERE id = ?",
         d.messageId
       );
 
-      logAudit({
+      await logAudit({
         workspaceId: session.workspace.id,
         userId: session.user.id,
         action: `assistant.${proposal.action_type}`,
@@ -283,7 +320,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, ...resultMeta });
     }
 
-    // action === "message"
     let convId = d.conversationId ?? null;
     const ts = nowIso();
 
@@ -293,10 +329,9 @@ export async function POST(req: Request) {
         d.content.trim().length > 52
           ? `${d.content.trim().slice(0, 50)}…`
           : d.content.trim();
-      db.prepare(
+      await db.execute(
         `INSERT INTO assistant_conversations (id, workspace_id, project_id, user_id, title, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         convId,
         session.workspace.id,
         d.projectId ?? null,
@@ -306,37 +341,47 @@ export async function POST(req: Request) {
         ts
       );
     } else {
-      const existing = db
-        .prepare(
-          "SELECT id, project_id FROM assistant_conversations WHERE id = ? AND workspace_id = ?"
-        )
-        .get(convId, session.workspace.id) as { id: string; project_id: string | null } | undefined;
+      const existing = await db.queryOne<{ id: string; project_id: string | null }>(
+        "SELECT id, project_id FROM assistant_conversations WHERE id = ? AND workspace_id = ?",
+        convId,
+        session.workspace.id
+      );
       if (!existing) {
-        return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+        return NextResponse.json(
+          { error: "Conversation not found" },
+          { status: 404 }
+        );
       }
       if (d.projectId !== undefined && d.projectId !== existing.project_id) {
-        db.prepare(
-          "UPDATE assistant_conversations SET project_id = ?, updated_at = ? WHERE id = ?"
-        ).run(d.projectId ?? null, ts, convId);
+        await db.execute(
+          "UPDATE assistant_conversations SET project_id = ?, updated_at = ? WHERE id = ?",
+          d.projectId ?? null,
+          ts,
+          convId
+        );
       }
     }
 
-    const convRow = db
-      .prepare("SELECT project_id FROM assistant_conversations WHERE id = ?")
-      .get(convId) as { project_id: string | null };
+    const convRow = (await db.queryOne<{ project_id: string | null }>(
+      "SELECT project_id FROM assistant_conversations WHERE id = ?",
+      convId
+    ))!;
 
     const userMsgId = newId();
-    db.prepare(
+    await db.execute(
       `INSERT INTO assistant_messages (id, conversation_id, role, content, action_status, created_at)
-       VALUES (?, ?, 'user', ?, 'none', ?)`
-    ).run(userMsgId, convId, d.content.trim(), ts);
+       VALUES (?, ?, 'user', ?, 'none', ?)`,
+      userMsgId,
+      convId,
+      d.content.trim(),
+      ts
+    );
 
     const history = (
-      db
-        .prepare(
-          "SELECT role, content FROM assistant_messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 8"
-        )
-        .all(convId) as Array<Record<string, unknown>>
+      await db.queryAll(
+        "SELECT role, content FROM assistant_messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 8",
+        convId
+      )
     )
       .reverse()
       .map((m) => ({ role: String(m.role), content: String(m.content) }));
@@ -350,22 +395,24 @@ export async function POST(req: Request) {
 
     const aiMsgId = newId();
     const aiTs = nowIso();
-    db.prepare(
-      `INSERT INTO assistant_messages (id, conversation_id, role, content, proposed_action_json, action_status, created_at)
-       VALUES (?, ?, 'assistant', ?, ?, ?, ?)`
-    ).run(
-      aiMsgId,
-      convId,
-      turn.reply,
-      turn.proposedAction ? JSON.stringify(turn.proposedAction) : null,
-      turn.proposedAction ? "pending" : "none",
-      aiTs
-    );
-
-    db.prepare("UPDATE assistant_conversations SET updated_at = ? WHERE id = ?").run(
-      aiTs,
-      convId
-    );
+    await db.batch([
+      {
+        sql: `INSERT INTO assistant_messages (id, conversation_id, role, content, proposed_action_json, action_status, created_at)
+              VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
+        params: [
+          aiMsgId,
+          convId,
+          turn.reply,
+          turn.proposedAction ? JSON.stringify(turn.proposedAction) : null,
+          turn.proposedAction ? "pending" : "none",
+          aiTs,
+        ],
+      },
+      {
+        sql: "UPDATE assistant_conversations SET updated_at = ? WHERE id = ?",
+        params: [aiTs, convId],
+      },
+    ]);
 
     return NextResponse.json({
       conversationId: convId,

@@ -16,17 +16,16 @@ export async function GET(req: Request) {
   const folder = url.searchParams.get("folder");
   const search = url.searchParams.get("q")?.trim().toLowerCase();
 
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT p.*,
-              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as response_count,
-              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id AND s.status = 'completed') as completed_count
-       FROM projects p
-       WHERE p.workspace_id = ?
-       ORDER BY p.updated_at DESC`
-    )
-    .all(session.workspace.id) as Array<Record<string, unknown>>;
+  const db = await getDb();
+  const rows = await db.queryAll(
+    `SELECT p.*,
+            (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as response_count,
+            (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id AND s.status = 'completed') as completed_count
+     FROM projects p
+     WHERE p.workspace_id = ?
+     ORDER BY p.updated_at DESC`,
+    session.workspace.id
+  );
 
   let projects = rows.map((r) => {
     const mapped = mapProjectRow(r);
@@ -86,7 +85,7 @@ export async function POST(req: Request) {
       if (!tpl) {
         return NextResponse.json({ error: "Template not found" }, { status: 404 });
       }
-      const created = createProjectRecord({
+      const created = await createProjectRecord({
         workspaceId: session.workspace.id,
         userId: session.user.id,
         title: input.title?.trim() || tpl.name,
@@ -107,7 +106,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Project title is required" }, { status: 400 });
     }
 
-    const created = createProjectRecord({
+    const created = await createProjectRecord({
       workspaceId: session.workspace.id,
       userId: session.user.id,
       title: input.title.trim(),

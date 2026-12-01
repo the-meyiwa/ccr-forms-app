@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getEnvVar } from "@/lib/cloudflare-env";
 
 export interface AiProviderConfig {
   configured: boolean;
@@ -8,18 +9,20 @@ export interface AiProviderConfig {
   timeoutMs: number;
 }
 
-export function getAiConfig(): AiProviderConfig {
-  const apiKey = (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || "").trim();
+export async function getAiConfig(): Promise<AiProviderConfig> {
+  const apiKey =
+    (await getEnvVar("AI_API_KEY")) ||
+    (await getEnvVar("OPENAI_API_KEY")) ||
+    "";
   const baseUrl = (
-    process.env.AI_BASE_URL ||
-    process.env.OPENAI_BASE_URL ||
+    (await getEnvVar("AI_BASE_URL")) ||
+    (await getEnvVar("OPENAI_BASE_URL")) ||
     "https://api.openai.com/v1"
   ).replace(/\/+$/, "");
-  const model = (process.env.AI_MODEL || "gpt-4o-mini").trim();
-  const timeoutMs = Math.max(
-    5000,
-    Number(process.env.AI_TIMEOUT_MS || 25000) || 25000
-  );
+  const model = (await getEnvVar("AI_MODEL")) || "gpt-4o-mini";
+  const rawTimeout = await getEnvVar("AI_TIMEOUT_MS");
+  const timeoutMs = Math.max(5000, Number(rawTimeout || 25000) || 25000);
+
   return {
     configured: apiKey.length > 0,
     apiKey,
@@ -29,11 +32,10 @@ export function getAiConfig(): AiProviderConfig {
   };
 }
 
-export function isAiConfigured(): boolean {
-  return getAiConfig().configured;
+export async function isAiConfigured(): Promise<boolean> {
+  return (await getAiConfig()).configured;
 }
 
-// Simple per-process sliding window rate limiter (60 AI calls / minute)
 const callTimestamps: number[] = [];
 const MAX_CALLS_PER_MINUTE = 60;
 
@@ -94,7 +96,7 @@ export async function callStructuredAi<T>(params: {
   temperature?: number;
   maxTokens?: number;
 }): Promise<{ data: T; model: string } | null> {
-  const cfg = getAiConfig();
+  const cfg = await getAiConfig();
   if (!cfg.configured) {
     return null;
   }
@@ -168,7 +170,10 @@ export async function callStructuredAi<T>(params: {
     } catch (err) {
       clearTimeout(timer);
       if (attempt >= maxAttempts) {
-        console.warn(`[AI:${params.service}] Live call failed, falling back safely:`, err instanceof Error ? err.message : err);
+        console.warn(
+          `[AI:${params.service}] Live call failed, falling back safely:`,
+          err instanceof Error ? err.message : err
+        );
         return null;
       }
     }

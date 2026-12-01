@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
 import { getFullProject } from "@/lib/db/projects";
 import { callStructuredAi, recordAiUsage } from "../provider";
 import { extractFindingsForSubmission } from "./response-extraction";
@@ -65,17 +65,18 @@ export interface DescriptiveStatBlock {
   }>;
 }
 
-export function computeDescriptiveStats(projectId: string): {
+export async function computeDescriptiveStats(projectId: string): Promise<{
   totalSubmissions: number;
   formSubmissions: number;
   conversationalSubmissions: number;
   avgDurationSeconds: number | null;
   questionStats: DescriptiveStatBlock[];
-} {
-  const db = getDb();
-  const subs = db
-    .prepare("SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?")
-    .all(projectId) as Array<Record<string, unknown>>;
+}> {
+  const db = await getDb();
+  const subs = await db.queryAll(
+    "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
+    projectId
+  );
 
   const totalSubmissions = subs.length;
   const formSubs = subs.filter((s) => s.collection_mode === "form");
@@ -88,7 +89,7 @@ export function computeDescriptiveStats(projectId: string): {
       ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
       : null;
 
-  const full = getFullProject(projectId);
+  const full = await getFullProject(projectId);
   if (!full || formSubs.length === 0) {
     return {
       totalSubmissions,
@@ -117,12 +118,11 @@ export function computeDescriptiveStats(projectId: string): {
       continue;
     }
 
-    const rows = db
-      .prepare(
-        `SELECT raw_value, parsed_value_json FROM submission_answers
-         WHERE question_id = ?`
-      )
-      .all(q.id) as Array<Record<string, unknown>>;
+    const rows = await db.queryAll(
+      `SELECT raw_value, parsed_value_json FROM submission_answers
+       WHERE question_id = ?`,
+      q.id
+    );
 
     const sampleSize = rows.length;
     const missingCount = Math.max(0, formSubCount - sampleSize);
@@ -211,10 +211,6 @@ export function computeDescriptiveStats(projectId: string): {
   };
 }
 
-/**
- * Runs the full Response Processing + Theme Analysis + Epistemic Insight Generation pipeline
- * for a project. Preserves rare themes and guarantees verbatim evidence references.
- */
 export async function runProjectIntelligencePipeline(params: {
   projectId: string;
   workspaceId: string;
@@ -225,48 +221,44 @@ export async function runProjectIntelligencePipeline(params: {
   insightsCount: number;
   simulated: boolean;
 }> {
-  const db = getDb();
-  const full = getFullProject(params.projectId, params.workspaceId);
+  const db = await getDb();
+  const full = await getFullProject(params.projectId, params.workspaceId);
   if (!full) throw new Error("Project not found");
 
-  const submissions = db
-    .prepare(
-      `SELECT s.*, r.anonymous_code
-       FROM submissions s
-       JOIN respondents r ON r.id = s.respondent_id
-       WHERE s.project_id = ?
-       ORDER BY s.submitted_at DESC`
-    )
-    .all(params.projectId) as Array<Record<string, unknown>>;
+  const submissions = await db.queryAll(
+    `SELECT s.*, r.anonymous_code
+     FROM submissions s
+     JOIN respondents r ON r.id = s.respondent_id
+     WHERE s.project_id = ?
+     ORDER BY s.submitted_at DESC`,
+    params.projectId
+  );
 
   if (submissions.length === 0) {
     return { processedSubmissions: 0, themesCount: 0, insightsCount: 0, simulated: true };
   }
 
-  // Ensure every unprocessed submission has extracted_findings
   let processedNow = 0;
   for (const sub of submissions) {
-    const existingFindings = (
-      db
-        .prepare("SELECT COUNT(*) as c FROM extracted_findings WHERE submission_id = ?")
-        .get(String(sub.id)) as { c: number }
-    ).c;
-    if (sub.processing_status !== "processed" || existingFindings === 0) {
+    const cntRow = await db.queryOne<{ c: number }>(
+      "SELECT COUNT(*) as c FROM extracted_findings WHERE submission_id = ?",
+      String(sub.id)
+    );
+    if (sub.processing_status !== "processed" || Number(cntRow?.c ?? 0) === 0) {
       await extractFindingsForSubmission(String(sub.id));
       processedNow += 1;
     }
   }
 
-  const findings = db
-    .prepare(
-      `SELECT ef.*, r.anonymous_code
-       FROM extracted_findings ef
-       JOIN submissions s ON s.id = ef.submission_id
-       JOIN respondents r ON r.id = s.respondent_id
-       WHERE ef.project_id = ?
-       ORDER BY ef.created_at DESC`
-    )
-    .all(params.projectId) as Array<Record<string, unknown>>;
+  const findings = await db.queryAll(
+    `SELECT ef.*, r.anonymous_code
+     FROM extracted_findings ef
+     JOIN submissions s ON s.id = ef.submission_id
+     JOIN respondents r ON r.id = s.respondent_id
+     WHERE ef.project_id = ?
+     ORDER BY ef.created_at DESC`,
+    params.projectId
+  );
 
   const totalRespondents = submissions.length;
   const live = await callStructuredAi({
@@ -307,7 +299,6 @@ CRITICAL: Every theme evidence item and insight evidence_ref MUST use ONLY real 
     synth = live.data;
   } else {
     simulated = true;
-    // Group extracted findings by normalized_category (keeping even 1-mention rare themes!)
     const byCat = new Map<string, Array<Record<string, unknown>>>();
     for (const f of findings) {
       const cat = String(f.normalized_category || "General Observation");
@@ -425,19 +416,19 @@ CRITICAL: Every theme evidence item and insight evidence_ref MUST use ONLY real 
   }
 
   const ts = nowIso();
-  db.exec("BEGIN");
-  try {
-    db.prepare("DELETE FROM themes WHERE project_id = ?").run(params.projectId);
-    db.prepare("DELETE FROM ai_insights WHERE project_id = ?").run(params.projectId);
+  const stmts: Array<{ sql: string; params: SqlParam[] }> = [
+    { sql: "DELETE FROM themes WHERE project_id = ?", params: [params.projectId] },
+    { sql: "DELETE FROM ai_insights WHERE project_id = ?", params: [params.projectId] },
+  ];
 
-    for (const t of synth.themes) {
-      const themeId = newId();
-      const freq = t.submission_ids.length;
-      const pct = Math.round((freq / Math.max(1, totalRespondents)) * 1000) / 10;
-      db.prepare(
-        `INSERT INTO themes (id, project_id, workspace_id, name, description, dimension_id, is_excluded, frequency_count, respondent_percentage, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
-      ).run(
+  for (const t of synth.themes) {
+    const themeId = newId();
+    const freq = t.submission_ids.length;
+    const pct = Math.round((freq / Math.max(1, totalRespondents)) * 1000) / 10;
+    stmts.push({
+      sql: `INSERT INTO themes (id, project_id, workspace_id, name, description, dimension_id, is_excluded, frequency_count, respondent_percentage, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+      params: [
         themeId,
         params.projectId,
         params.workspaceId,
@@ -447,22 +438,24 @@ CRITICAL: Every theme evidence item and insight evidence_ref MUST use ONLY real 
         freq,
         pct,
         ts,
-        ts
-      );
+        ts,
+      ],
+    });
 
-      for (const ev of t.evidence) {
-        db.prepare(
-          `INSERT INTO theme_evidence (id, theme_id, submission_id, quote, respondent_code, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        ).run(newId(), themeId, ev.submission_id, ev.quote, ev.respondent_code, ts);
-      }
+    for (const ev of t.evidence) {
+      stmts.push({
+        sql: `INSERT INTO theme_evidence (id, theme_id, submission_id, quote, respondent_code, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        params: [newId(), themeId, ev.submission_id, ev.quote, ev.respondent_code, ts],
+      });
     }
+  }
 
-    for (const ins of synth.insights) {
-      db.prepare(
-        `INSERT INTO ai_insights (id, project_id, workspace_id, category, title, description, confidence_level, confidence_explanation, evidence_refs_json, is_verified, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-      ).run(
+  for (const ins of synth.insights) {
+    stmts.push({
+      sql: `INSERT INTO ai_insights (id, project_id, workspace_id, category, title, description, confidence_level, confidence_explanation, evidence_refs_json, is_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      params: [
         newId(),
         params.projectId,
         params.workspaceId,
@@ -472,17 +465,14 @@ CRITICAL: Every theme evidence item and insight evidence_ref MUST use ONLY real 
         ins.confidence_level,
         ins.confidence_explanation,
         JSON.stringify(ins.evidence_refs),
-        ts
-      );
-    }
-
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
+        ts,
+      ],
+    });
   }
 
-  logAudit({
+  await db.batch(stmts);
+
+  await logAudit({
     workspaceId: params.workspaceId,
     userId: params.userId,
     action: "insights.processed",
@@ -521,30 +511,29 @@ export async function generateResearchReport(params: {
   workspaceId: string;
   userId?: string | null;
 }): Promise<{ reportId: string; simulated: boolean }> {
-  const db = getDb();
-  const full = getFullProject(params.projectId, params.workspaceId);
+  const db = await getDb();
+  const full = await getFullProject(params.projectId, params.workspaceId);
   if (!full) throw new Error("Project not found");
 
-  const stats = computeDescriptiveStats(params.projectId);
-  const themes = db
-    .prepare(
-      "SELECT * FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC"
-    )
-    .all(params.projectId) as Array<Record<string, unknown>>;
+  const stats = await computeDescriptiveStats(params.projectId);
+  const themes = await db.queryAll(
+    "SELECT * FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+    params.projectId
+  );
 
-  const insights = db
-    .prepare("SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC")
-    .all(params.projectId) as Array<Record<string, unknown>>;
+  const insights = await db.queryAll(
+    "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+    params.projectId
+  );
 
-  const evidenceRows = db
-    .prepare(
-      `SELECT te.quote, te.respondent_code, t.name as theme_name
-       FROM theme_evidence te
-       JOIN themes t ON t.id = te.theme_id
-       WHERE t.project_id = ? AND t.is_excluded = 0
-       LIMIT 16`
-    )
-    .all(params.projectId) as Array<Record<string, unknown>>;
+  const evidenceRows = await db.queryAll(
+    `SELECT te.quote, te.respondent_code, t.name as theme_name
+     FROM theme_evidence te
+     JOIN themes t ON t.id = te.theme_id
+     WHERE t.project_id = ? AND t.is_excluded = 0
+     LIMIT 16`,
+    params.projectId
+  );
 
   const live = await callStructuredAi({
     service: "ReportGenerationService",
@@ -575,8 +564,12 @@ Never invent statistics, sample sizes, or respondent quotes. Clearly separate ex
     sections = live.data.sections;
   } else {
     simulated = true;
-    const reportedInsights = insights.filter((i) => i.category === "reported_finding" || i.category === "observed_pattern");
-    const speculativeInsights = insights.filter((i) => i.category === "ai_interpretation" || i.category === "unverified_hypothesis");
+    const reportedInsights = insights.filter(
+      (i) => i.category === "reported_finding" || i.category === "observed_pattern"
+    );
+    const speculativeInsights = insights.filter(
+      (i) => i.category === "ai_interpretation" || i.category === "unverified_hypothesis"
+    );
 
     const statsText =
       stats.questionStats.length > 0
@@ -687,18 +680,17 @@ Never invent statistics, sample sizes, or respondent quotes. Clearly separate ex
     });
   }
 
-  const prevVersion = (
-    db
-      .prepare("SELECT MAX(version) as v FROM reports WHERE project_id = ?")
-      .get(params.projectId) as { v: number | null }
-  ).v ?? 0;
+  const prevRow = await db.queryOne<{ v: number | null }>(
+    "SELECT MAX(version) as v FROM reports WHERE project_id = ?",
+    params.projectId
+  );
+  const prevVersion = Number(prevRow?.v ?? 0);
 
   const reportId = newId();
   const ts = nowIso();
-  db.prepare(
+  await db.execute(
     `INSERT INTO reports (id, project_id, workspace_id, title, status, sections_json, generated_by, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`,
     reportId,
     params.projectId,
     params.workspaceId,
@@ -710,7 +702,7 @@ Never invent statistics, sample sizes, or respondent quotes. Clearly separate ex
     ts
   );
 
-  logAudit({
+  await logAudit({
     workspaceId: params.workspaceId,
     userId: params.userId,
     action: "report.generated",

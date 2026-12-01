@@ -44,17 +44,22 @@ function mapWorkspace(row: Record<string, unknown>): Workspace {
 }
 
 export async function createSessionForUser(userId: string): Promise<string> {
-  const db = getDb();
+  const db = await getDb();
   const rawToken = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(
     Date.now() + SESSION_TTL_DAYS * 86_400_000
   ).toISOString();
 
-  db.prepare(
+  await db.execute(
     `INSERT INTO auth_sessions (id, user_id, token_hash, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(newId(), userId, tokenHash, expiresAt, nowIso());
+     VALUES (?, ?, ?, ?, ?)`,
+    newId(),
+    userId,
+    tokenHash,
+    expiresAt,
+    nowIso()
+  );
 
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, rawToken, {
@@ -72,8 +77,9 @@ export async function clearSession(): Promise<void> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (token) {
-    const db = getDb();
-    db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(
+    const db = await getDb();
+    await db.execute(
+      "DELETE FROM auth_sessions WHERE token_hash = ?",
       hashToken(token)
     );
   }
@@ -81,54 +87,56 @@ export async function clearSession(): Promise<void> {
 }
 
 export async function getAuthSession(): Promise<SessionContext | null> {
-  ensureSeeded();
+  await ensureSeeded();
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
 
-  const db = getDb();
-  const sess = db
-    .prepare(
-      `SELECT s.user_id, s.expires_at, u.*
-       FROM auth_sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(hashToken(token)) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const sess = await db.queryOne(
+    `SELECT s.user_id, s.expires_at, u.*
+     FROM auth_sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ?`,
+    hashToken(token)
+  );
 
   if (!sess) return null;
   if (new Date(String(sess.expires_at)).getTime() < Date.now()) {
-    db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(
+    await db.execute(
+      "DELETE FROM auth_sessions WHERE token_hash = ?",
       hashToken(token)
     );
     return null;
   }
 
   const user = mapUser(sess);
-  const wsRow = db
-    .prepare(
-      `SELECT w.*, wm.role
-       FROM workspaces w
-       JOIN workspace_members wm ON wm.workspace_id = w.id
-       WHERE wm.user_id = ?
-       ORDER BY wm.created_at ASC
-       LIMIT 1`
-    )
-    .get(user.id) as Record<string, unknown> | undefined;
+  const wsRow = await db.queryOne(
+    `SELECT w.*, wm.role
+     FROM workspaces w
+     JOIN workspace_members wm ON wm.workspace_id = w.id
+     WHERE wm.user_id = ?
+     ORDER BY wm.created_at ASC
+     LIMIT 1`,
+    user.id
+  );
 
   if (!wsRow) {
-    // Ensure every user always has a workspace
     const wsId = newId();
     const ts = nowIso();
     const slug = `${slugify(user.name) || "workspace"}-${wsId.slice(0, 6)}`;
-    db.prepare(
-      `INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(wsId, `${user.name}'s Workspace`, slug, user.id, ts, ts);
-    db.prepare(
-      `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
-       VALUES (?, ?, ?, 'owner', ?)`
-    ).run(newId(), wsId, user.id, ts);
+    await db.batch([
+      {
+        sql: `INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        params: [wsId, `${user.name}'s Workspace`, slug, user.id, ts, ts],
+      },
+      {
+        sql: `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
+              VALUES (?, ?, ?, 'owner', ?)`,
+        params: [newId(), wsId, user.id, ts],
+      },
+    ]);
     return {
       user,
       workspace: {
@@ -156,13 +164,14 @@ export async function signUpUser(params: {
   name: string;
   workspaceName?: string;
 }): Promise<{ user: User; workspace: Workspace }> {
-  ensureSeeded();
-  const db = getDb();
+  await ensureSeeded();
+  const db = await getDb();
   const email = params.email.trim().toLowerCase();
 
-  const existing = db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .get(email) as { id: string } | undefined;
+  const existing = await db.queryOne<{ id: string }>(
+    "SELECT id FROM users WHERE email = ?",
+    email
+  );
   if (existing) {
     throw new Error("An account with this email already exists.");
   }
@@ -170,26 +179,30 @@ export async function signUpUser(params: {
   const ts = nowIso();
   const userId = newId();
   const wsId = newId();
-  const hash = bcrypt.hashSync(params.password, 10);
-  const wsName = params.workspaceName?.trim() || `${params.name.trim()}'s Workspace`;
+  const hash = bcrypt.hashSync(params.password, 8);
+  const wsName =
+    params.workspaceName?.trim() || `${params.name.trim()}'s Workspace`;
   const wsSlug = `${slugify(wsName) || "workspace"}-${wsId.slice(0, 6)}`;
 
-  db.prepare(
-    `INSERT INTO users (id, email, password_hash, name, onboarding_completed, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 0, ?, ?)`
-  ).run(userId, email, hash, params.name.trim(), ts, ts);
+  await db.batch([
+    {
+      sql: `INSERT INTO users (id, email, password_hash, name, onboarding_completed, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?)`,
+      params: [userId, email, hash, params.name.trim(), ts, ts],
+    },
+    {
+      sql: `INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      params: [wsId, wsName, wsSlug, userId, ts, ts],
+    },
+    {
+      sql: `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
+            VALUES (?, ?, ?, 'owner', ?)`,
+      params: [newId(), wsId, userId, ts],
+    },
+  ]);
 
-  db.prepare(
-    `INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(wsId, wsName, wsSlug, userId, ts, ts);
-
-  db.prepare(
-    `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
-     VALUES (?, ?, ?, 'owner', ?)`
-  ).run(newId(), wsId, userId, ts);
-
-  logAudit({
+  await logAudit({
     workspaceId: wsId,
     userId,
     action: "workspace.created",
@@ -200,12 +213,8 @@ export async function signUpUser(params: {
 
   await createSessionForUser(userId);
 
-  const uRow = db
-    .prepare("SELECT * FROM users WHERE id = ?")
-    .get(userId) as Record<string, unknown>;
-  const wRow = db
-    .prepare("SELECT * FROM workspaces WHERE id = ?")
-    .get(wsId) as Record<string, unknown>;
+  const uRow = (await db.queryOne("SELECT * FROM users WHERE id = ?", userId))!;
+  const wRow = (await db.queryOne("SELECT * FROM workspaces WHERE id = ?", wsId))!;
   return { user: mapUser(uRow), workspace: mapWorkspace(wRow) };
 }
 
@@ -213,12 +222,10 @@ export async function signInUser(
   emailInput: string,
   password: string
 ): Promise<SessionContext> {
-  ensureSeeded();
-  const db = getDb();
+  await ensureSeeded();
+  const db = await getDb();
   const email = emailInput.trim().toLowerCase();
-  const row = db
-    .prepare("SELECT * FROM users WHERE email = ?")
-    .get(email) as Record<string, unknown> | undefined;
+  const row = await db.queryOne("SELECT * FROM users WHERE email = ?", email);
   if (!row) {
     throw new Error("Invalid email or password.");
   }
@@ -234,11 +241,12 @@ export async function signInUser(
 }
 
 export async function signInDemoUser(): Promise<SessionContext> {
-  ensureSeeded();
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .get(DEMO_USER_EMAIL) as { id: string } | undefined;
+  await ensureSeeded();
+  const db = await getDb();
+  const row = await db.queryOne<{ id: string }>(
+    "SELECT id FROM users WHERE email = ?",
+    DEMO_USER_EMAIL
+  );
   if (!row) throw new Error("Demo user unavailable.");
   await createSessionForUser(row.id);
   const session = await getAuthSession();

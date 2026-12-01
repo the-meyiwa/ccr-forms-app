@@ -1,7 +1,6 @@
-import fs from "node:fs";
-import path from "node:path";
 import { NextResponse } from "next/server";
 import { getDb, newId, nowIso } from "@/lib/db/sqlite";
+import { getCloudflareEnv } from "@/lib/cloudflare-env";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 const ALLOWED_MIMES = new Set([
@@ -36,28 +35,38 @@ export async function POST(req: Request) {
       );
     }
 
-    const uploadDir = path.join(process.cwd(), "data", "uploads");
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-
     const id = newId();
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
-    const storedName = `${id}-${safeName}`;
-    const fullPath = path.join(uploadDir, storedName);
-    const buffer = Buffer.from(await file.arrayBuffer());
-    fs.writeFileSync(fullPath, buffer);
+    const storedKey = `${id}-${safeName}`;
+    const bytes = await file.arrayBuffer();
+    const mimeType = file.type || "application/octet-stream";
 
-    const db = getDb();
-    db.prepare(
+    const cfEnv = await getCloudflareEnv();
+    if (cfEnv?.UPLOADS) {
+      // Cloudflare R2 bucket storage
+      await cfEnv.UPLOADS.put(storedKey, bytes, {
+        httpMetadata: { contentType: mimeType },
+      });
+    } else {
+      // Local Node.js disk storage fallback
+      const fsMod = await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node", "fs"].join(":"));
+      const pathMod = await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node", "path"].join(":"));
+      const uploadDir = pathMod.join(process.cwd(), "data", "uploads");
+      if (!fsMod.existsSync(uploadDir)) {
+        fsMod.mkdirSync(uploadDir, { recursive: true });
+      }
+      fsMod.writeFileSync(pathMod.join(uploadDir, storedKey), Buffer.from(bytes));
+    }
+
+    const db = await getDb();
+    await db.execute(
       `INSERT INTO uploaded_files (id, project_id, original_name, stored_path, mime_type, size_bytes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id,
       projectId,
       file.name,
-      storedName,
-      file.type || "application/octet-stream",
+      storedKey,
+      mimeType,
       file.size,
       nowIso()
     );
@@ -66,7 +75,8 @@ export async function POST(req: Request) {
       id,
       name: file.name,
       size: file.size,
-      mimeType: file.type,
+      mimeType,
+      storage: cfEnv?.UPLOADS ? "r2" : "local",
       url: `/api/uploads?id=${id}`,
     });
   } catch (err) {
@@ -83,22 +93,42 @@ export async function GET(req: Request) {
   if (!id) {
     return NextResponse.json({ error: "Missing file id" }, { status: 400 });
   }
-  const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM uploaded_files WHERE id = ?")
-    .get(id) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const row = await db.queryOne("SELECT * FROM uploaded_files WHERE id = ?", id);
   if (!row) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
   }
-  const fullPath = path.join(process.cwd(), "data", "uploads", String(row.stored_path));
-  if (!fs.existsSync(fullPath)) {
+
+  const storedKey = String(row.stored_path);
+  const mimeType = String(row.mime_type);
+  const originalName = String(row.original_name).replace(/"/g, "");
+
+  const cfEnv = await getCloudflareEnv();
+  if (cfEnv?.UPLOADS) {
+    const obj = await cfEnv.UPLOADS.get(storedKey);
+    if (!obj) {
+      return NextResponse.json({ error: "Stored object missing in R2" }, { status: 404 });
+    }
+    const buf = await obj.arrayBuffer();
+    return new NextResponse(buf, {
+      headers: {
+        "Content-Type": obj.httpMetadata?.contentType || mimeType,
+        "Content-Disposition": `inline; filename="${originalName}"`,
+      },
+    });
+  }
+
+  const fsMod = await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node", "fs"].join(":"));
+  const pathMod = await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node", "path"].join(":"));
+  const fullPath = pathMod.join(process.cwd(), "data", "uploads", storedKey);
+  if (!fsMod.existsSync(fullPath)) {
     return NextResponse.json({ error: "Stored file missing" }, { status: 404 });
   }
-  const data = fs.readFileSync(fullPath);
+  const data = fsMod.readFileSync(fullPath);
   return new NextResponse(data, {
     headers: {
-      "Content-Type": String(row.mime_type),
-      "Content-Disposition": `inline; filename="${String(row.original_name).replace(/"/g, "")}"`,
+      "Content-Type": mimeType,
+      "Content-Disposition": `inline; filename="${originalName}"`,
     },
   });
 }

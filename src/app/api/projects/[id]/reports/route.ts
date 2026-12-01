@@ -16,15 +16,16 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT * FROM reports WHERE project_id = ? ORDER BY version DESC, created_at DESC")
-    .all(id) as Array<Record<string, unknown>>;
+  const db = await getDb();
+  const rows = await db.queryAll(
+    "SELECT * FROM reports WHERE project_id = ? ORDER BY version DESC, created_at DESC",
+    id
+  );
 
   return NextResponse.json({
     reports: rows.map((r) => ({
@@ -50,7 +51,7 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -100,17 +101,19 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid report update" }, { status: 400 });
   }
 
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM reports WHERE id = ? AND project_id = ? AND workspace_id = ?")
-    .get(parsed.data.reportId, id, session.workspace.id) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const existing = await db.queryOne(
+    "SELECT * FROM reports WHERE id = ? AND project_id = ? AND workspace_id = ?",
+    parsed.data.reportId,
+    id,
+    session.workspace.id
+  );
   if (!existing) {
     return NextResponse.json({ error: "Report not found" }, { status: 404 });
   }
 
-  db.prepare(
-    `UPDATE reports SET title = ?, status = ?, sections_json = ?, updated_at = ? WHERE id = ?`
-  ).run(
+  await db.execute(
+    `UPDATE reports SET title = ?, status = ?, sections_json = ?, updated_at = ? WHERE id = ?`,
     parsed.data.title ?? String(existing.title),
     parsed.data.status ?? String(existing.status),
     parsed.data.sections
@@ -137,9 +140,12 @@ export async function DELETE(
   if (!reportId) {
     return NextResponse.json({ error: "Missing reportId" }, { status: 400 });
   }
-  const db = getDb();
-  db.prepare(
-    "DELETE FROM reports WHERE id = ? AND project_id = ? AND workspace_id = ?"
-  ).run(reportId, id, session.workspace.id);
+  const db = await getDb();
+  await db.execute(
+    "DELETE FROM reports WHERE id = ? AND project_id = ? AND workspace_id = ?",
+    reportId,
+    id,
+    session.workspace.id
+  );
   return NextResponse.json({ ok: true });
 }

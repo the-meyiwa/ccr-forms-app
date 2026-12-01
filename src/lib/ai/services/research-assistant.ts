@@ -35,40 +35,35 @@ export async function runResearchAssistantTurn(params: {
   userMessage: string;
   recentHistory: Array<{ role: string; content: string }>;
 }): Promise<AssistantTurnResult> {
-  const db = getDb();
+  const db = await getDb();
   const projectContext = params.projectId
-    ? getFullProject(params.projectId, params.workspaceId)
+    ? await getFullProject(params.projectId, params.workspaceId)
     : null;
 
-  // Gather compact workspace/project stats strictly scoped to params.workspaceId
-  const workspaceProjects = db
-    .prepare(
-      `SELECT p.id, p.title, p.status, p.collection_mode,
-              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses
-       FROM projects p
-       WHERE p.workspace_id = ?
-       ORDER BY p.updated_at DESC
-       LIMIT 10`
-    )
-    .all(params.workspaceId) as Array<Record<string, unknown>>;
+  const workspaceProjects = await db.queryAll(
+    `SELECT p.id, p.title, p.status, p.collection_mode,
+            (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses
+     FROM projects p
+     WHERE p.workspace_id = ?
+     ORDER BY p.updated_at DESC
+     LIMIT 10`,
+    params.workspaceId
+  );
 
   let projectStats: Record<string, unknown> | null = null;
   if (projectContext) {
-    const subCount = (
-      db
-        .prepare("SELECT COUNT(*) as c FROM submissions WHERE project_id = ?")
-        .get(projectContext.project.id) as { c: number }
-    ).c;
-    const themes = db
-      .prepare(
-        "SELECT name, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0"
-      )
-      .all(projectContext.project.id) as Array<Record<string, unknown>>;
-    const insights = db
-      .prepare(
-        "SELECT category, title, description FROM ai_insights WHERE project_id = ? LIMIT 8"
-      )
-      .all(projectContext.project.id) as Array<Record<string, unknown>>;
+    const subCntRow = await db.queryOne<{ c: number }>(
+      "SELECT COUNT(*) as c FROM submissions WHERE project_id = ?",
+      projectContext.project.id
+    );
+    const themes = await db.queryAll(
+      "SELECT name, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0",
+      projectContext.project.id
+    );
+    const insights = await db.queryAll(
+      "SELECT category, title, description FROM ai_insights WHERE project_id = ? LIMIT 8",
+      projectContext.project.id
+    );
 
     projectStats = {
       project: {
@@ -89,7 +84,7 @@ export async function runResearchAssistantTurn(params: {
         title: q.title,
         required: q.required,
       })),
-      response_count: subCount,
+      response_count: Number(subCntRow?.c ?? 0),
       themes,
       insights,
     };
@@ -97,7 +92,6 @@ export async function runResearchAssistantTurn(params: {
 
   const lower = params.userMessage.toLowerCase();
 
-  // Check if user wants to create a new project/survey/form — use Blueprint generator for rich structured draft
   const wantsNewProject =
     /\b(create|build|design|draft|make|generate)\b/.test(lower) &&
     /\b(survey|form|study|questionnaire|interview|project)\b/.test(lower) &&
@@ -120,7 +114,6 @@ export async function runResearchAssistantTurn(params: {
     };
   }
 
-  // Try live LLM for general research assistance, analysis, review, or project modifications
   const live = await callStructuredAi({
     service: "ResearchAssistantService",
     systemPrompt: `You are CCR Forms' AI Research Assistant — a rigorous, concise research collaborator.
@@ -151,7 +144,6 @@ Return ONLY JSON: { "reply": string, "proposed_action": { "action_type": ..., "s
     };
   }
 
-  // Deterministic high-utility fallback when AI_API_KEY is not configured
   recordAiUsage({
     service: "ResearchAssistantService",
     model: "demo-research-assistant",
@@ -162,7 +154,6 @@ Return ONLY JSON: { "reply": string, "proposed_action": { "action_type": ..., "s
     timestamp: new Date().toISOString(),
   });
 
-  // Project-scoped actions in demo mode
   if (projectContext && /\b(report|synthesize|write report|generate report)\b/.test(lower)) {
     return {
       reply: `I can generate a full 13-section structured research report for **"${projectContext.project.title}"** separating reported findings, statistical summaries, and unverified hypotheses. Confirm the action below to generate it.`,
@@ -237,7 +228,6 @@ Return ONLY JSON: { "reply": string, "proposed_action": { "action_type": ..., "s
     };
   }
 
-  // Analysis / Q&A about collected data
   if (projectStats) {
     const themes = (projectStats.themes as Array<Record<string, unknown>>) ?? [];
     const insights = (projectStats.insights as Array<Record<string, unknown>>) ?? [];
@@ -265,7 +255,6 @@ Return ONLY JSON: { "reply": string, "proposed_action": { "action_type": ..., "s
     };
   }
 
-  // Workspace-level summary
   const summaryList = workspaceProjects
     .map(
       (p) =>

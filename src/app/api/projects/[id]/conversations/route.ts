@@ -14,39 +14,37 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  const db = getDb();
-  const sessions = db
-    .prepare(
-      `SELECT cs.*, r.anonymous_code, s.id as submission_id, s.summary, s.is_demo
-       FROM collection_sessions cs
-       JOIN respondents r ON r.id = cs.respondent_id
-       LEFT JOIN submissions s ON s.session_id = cs.id
-       WHERE cs.project_id = ? AND cs.workspace_id = ?
-       ORDER BY cs.started_at DESC`
-    )
-    .all(id, session.workspace.id) as Array<Record<string, unknown>>;
+  const db = await getDb();
+  const sessions = await db.queryAll(
+    `SELECT cs.*, r.anonymous_code, s.id as submission_id, s.summary, s.is_demo
+     FROM collection_sessions cs
+     JOIN respondents r ON r.id = cs.respondent_id
+     LEFT JOIN submissions s ON s.session_id = cs.id
+     WHERE cs.project_id = ? AND cs.workspace_id = ?
+     ORDER BY cs.started_at DESC`,
+    id,
+    session.workspace.id
+  );
 
-  const enriched = sessions.map((s) => {
+  const enriched = [];
+  for (const s of sessions) {
     const sessId = String(s.id);
-    const messages = db
-      .prepare(
-        `SELECT id, role, content, dimension_id, is_clarification, created_at
-         FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC`
-      )
-      .all(sessId) as Array<Record<string, unknown>>;
+    const messages = await db.queryAll(
+      `SELECT id, role, content, dimension_id, is_clarification, created_at
+       FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC`,
+      sessId
+    );
+    const contextItems = await db.queryAll(
+      `SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC`,
+      sessId
+    );
 
-    const contextItems = db
-      .prepare(
-        `SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC`
-      )
-      .all(sessId) as Array<Record<string, unknown>>;
-
-    return {
+    enriched.push({
       id: sessId,
       submission_id: s.submission_id ? String(s.submission_id) : null,
       respondent_code: String(s.anonymous_code),
@@ -78,8 +76,8 @@ export async function GET(
         dimension_id: c.dimension_id ? String(c.dimension_id) : null,
         created_at: String(c.created_at),
       })),
-    };
-  });
+    });
+  }
 
   return NextResponse.json({
     dimensions: full.dimensions,

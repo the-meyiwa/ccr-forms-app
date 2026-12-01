@@ -9,9 +9,12 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const full = getFullProjectBySlug(slug);
+  const full = await getFullProjectBySlug(slug);
   if (!full) {
-    return NextResponse.json({ error: "Collection project not found." }, { status: 404 });
+    return NextResponse.json(
+      { error: "Collection project not found." },
+      { status: 404 }
+    );
   }
 
   const url = new URL(req.url);
@@ -31,7 +34,6 @@ export async function GET(
     );
   }
 
-  // Check deadline
   if (full.settings.deadline && !preview) {
     if (new Date(full.settings.deadline).getTime() < Date.now()) {
       return NextResponse.json(
@@ -41,15 +43,13 @@ export async function GET(
     }
   }
 
-  // Check response limit
   if (full.settings.response_limit && !preview) {
-    const db = getDb();
-    const count = (
-      db
-        .prepare("SELECT COUNT(*) as c FROM submissions WHERE project_id = ?")
-        .get(full.project.id) as { c: number }
-    ).c;
-    if (count >= full.settings.response_limit) {
+    const db = await getDb();
+    const row = await db.queryOne<{ c: number }>(
+      "SELECT COUNT(*) as c FROM submissions WHERE project_id = ?",
+      full.project.id
+    );
+    if (Number(row?.c ?? 0) >= full.settings.response_limit) {
       return NextResponse.json(
         { error: "This study has reached its maximum response limit.", closed: true },
         { status: 403 }
@@ -57,18 +57,20 @@ export async function GET(
     }
   }
 
-  // Check auth requirement if researcher explicitly enabled it
   if (full.settings.require_auth && !preview) {
     const session = await getAuthSession();
     if (!session) {
       return NextResponse.json(
-        { error: "Sign in is required by the researcher to participate in this study.", requiresAuth: true },
+        {
+          error:
+            "Sign in is required by the researcher to participate in this study.",
+          requiresAuth: true,
+        },
         { status: 401 }
       );
     }
   }
 
-  // Check access code if configured
   const requiresAccessCode = Boolean(full.settings.access_code && !preview);
   const codeValid = !requiresAccessCode || providedCode === full.settings.access_code;
 
@@ -86,7 +88,7 @@ export async function GET(
 
   return NextResponse.json({
     requiresAccessCode: false,
-    aiConfigured: isAiConfigured(),
+    aiConfigured: await isAiConfigured(),
     project: {
       id: full.project.id,
       title: full.project.title,
@@ -106,7 +108,11 @@ export async function GET(
       max_turns: full.settings.max_turns,
     },
     objectives: full.objectives.map((o) => ({ id: o.id, title: o.title })),
-    dimensions: full.dimensions.map((d) => ({ id: d.id, name: d.name, priority: d.priority })),
+    dimensions: full.dimensions.map((d) => ({
+      id: d.id,
+      name: d.name,
+      priority: d.priority,
+    })),
     form: full.form,
     sections: full.sections,
     questions: full.questions,

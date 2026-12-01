@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getFullProjectBySlug } from "@/lib/db/projects";
-import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
 import { safeJsonParse } from "@/lib/utils";
 import { buildOpeningMessage, runInterviewTurn } from "@/lib/ai/services/interview";
 import { extractFindingsForSubmission } from "@/lib/ai/services/response-extraction";
@@ -16,7 +16,7 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const full = getFullProjectBySlug(slug);
+  const full = await getFullProjectBySlug(slug);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -27,43 +27,42 @@ export async function GET(
     return NextResponse.json({ error: "Missing sessionToken" }, { status: 400 });
   }
 
-  const db = getDb();
-  const sess = db
-    .prepare(
-      `SELECT cs.*, r.anonymous_code
-       FROM collection_sessions cs
-       JOIN respondents r ON r.id = cs.respondent_id
-       WHERE cs.session_token = ? AND cs.project_id = ?`
-    )
-    .get(token, full.project.id) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const sess = await db.queryOne(
+    `SELECT cs.*, r.anonymous_code
+     FROM collection_sessions cs
+     JOIN respondents r ON r.id = cs.respondent_id
+     WHERE cs.session_token = ? AND cs.project_id = ?`,
+    token,
+    full.project.id
+  );
 
   if (!sess) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }
 
-  // Check session expiry
   const lastActive = new Date(String(sess.last_active_at)).getTime();
-  if (
-    sess.status === "active" &&
-    Date.now() - lastActive > SESSION_EXPIRY_MS
-  ) {
-    db.prepare("UPDATE collection_sessions SET status = 'expired' WHERE id = ?").run(
+  if (sess.status === "active" && Date.now() - lastActive > SESSION_EXPIRY_MS) {
+    await db.execute(
+      "UPDATE collection_sessions SET status = 'expired' WHERE id = ?",
       String(sess.id)
     );
     return NextResponse.json(
-      { error: "This interview session has expired. Please start a new session.", expired: true },
+      {
+        error: "This interview session has expired. Please start a new session.",
+        expired: true,
+      },
       { status: 410 }
     );
   }
 
-  const messages = db
-    .prepare(
-      `SELECT id, role, content, dimension_id, is_clarification, created_at
-       FROM conversation_messages
-       WHERE session_id = ?
-       ORDER BY created_at ASC`
-    )
-    .all(String(sess.id)) as Array<Record<string, unknown>>;
+  const messages = await db.queryAll(
+    `SELECT id, role, content, dimension_id, is_clarification, created_at
+     FROM conversation_messages
+     WHERE session_id = ?
+     ORDER BY created_at ASC`,
+    String(sess.id)
+  );
 
   return NextResponse.json({
     sessionToken: token,
@@ -76,7 +75,7 @@ export async function GET(
       String(sess.coverage_json ?? "{}"),
       {}
     ),
-    aiConfigured: isAiConfigured(),
+    aiConfigured: await isAiConfigured(),
     messages: messages.map((m) => ({
       id: String(m.id),
       role: String(m.role),
@@ -106,7 +105,7 @@ const bodySchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-function finalizeConversationSubmission(params: {
+async function finalizeConversationSubmission(params: {
   sessionId: string;
   projectId: string;
   workspaceId: string;
@@ -115,11 +114,12 @@ function finalizeConversationSubmission(params: {
   respondentCode: string;
   startedAt: string;
   summary?: string;
-}): string {
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT id FROM submissions WHERE session_id = ?")
-    .get(params.sessionId) as { id: string } | undefined;
+}): Promise<string> {
+  const db = await getDb();
+  const existing = await db.queryOne<{ id: string }>(
+    "SELECT id FROM submissions WHERE session_id = ?",
+    params.sessionId
+  );
   if (existing) return existing.id;
 
   const ts = nowIso();
@@ -129,44 +129,42 @@ function finalizeConversationSubmission(params: {
     Math.round((Date.now() - new Date(params.startedAt).getTime()) / 1000)
   );
 
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `INSERT INTO submissions (
-        id, project_id, workspace_id, respondent_id, session_id, collection_mode,
-        status, processing_status, duration_seconds, summary, is_demo, submitted_at
-      ) VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', 'pending', ?, ?, 0, ?)`
-    ).run(
-      subId,
-      params.projectId,
-      params.workspaceId,
-      params.respondentId,
-      params.sessionId,
-      durationSeconds,
-      params.summary ?? null,
-      ts
-    );
+  await db.batch([
+    {
+      sql: `INSERT INTO submissions (
+              id, project_id, workspace_id, respondent_id, session_id, collection_mode,
+              status, processing_status, duration_seconds, summary, is_demo, submitted_at
+            ) VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', 'pending', ?, ?, 0, ?)`,
+      params: [
+        subId,
+        params.projectId,
+        params.workspaceId,
+        params.respondentId,
+        params.sessionId,
+        durationSeconds,
+        params.summary ?? null,
+        ts,
+      ],
+    },
+    {
+      sql: `UPDATE collection_sessions SET status = 'completed', completed_at = ?, last_active_at = ? WHERE id = ?`,
+      params: [ts, ts, params.sessionId],
+    },
+    {
+      sql: `UPDATE conversation_messages SET submission_id = ? WHERE session_id = ?`,
+      params: [subId, params.sessionId],
+    },
+    {
+      sql: `UPDATE session_context SET submission_id = ? WHERE session_id = ?`,
+      params: [subId, params.sessionId],
+    },
+    {
+      sql: "UPDATE projects SET updated_at = ? WHERE id = ?",
+      params: [ts, params.projectId],
+    },
+  ]);
 
-    db.prepare(
-      `UPDATE collection_sessions SET status = 'completed', completed_at = ?, last_active_at = ? WHERE id = ?`
-    ).run(ts, ts, params.sessionId);
-
-    db.prepare(
-      `UPDATE conversation_messages SET submission_id = ? WHERE session_id = ?`
-    ).run(subId, params.sessionId);
-
-    db.prepare(
-      `UPDATE session_context SET submission_id = ? WHERE session_id = ?`
-    ).run(subId, params.sessionId);
-
-    db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(ts, params.projectId);
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
-
-  logAudit({
+  await logAudit({
     workspaceId: params.workspaceId,
     action: "submission.received",
     entityType: "submission",
@@ -178,7 +176,12 @@ function finalizeConversationSubmission(params: {
     },
   });
 
-  extractFindingsForSubmission(subId).catch(() => {});
+  try {
+    await extractFindingsForSubmission(subId);
+  } catch {
+    // Raw transcript and submission remain intact
+  }
+
   return subId;
 }
 
@@ -187,7 +190,7 @@ export async function POST(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const full = getFullProjectBySlug(slug);
+  const full = await getFullProjectBySlug(slug);
   if (!full || full.project.status !== "published") {
     return NextResponse.json(
       { error: "This study is not currently accepting responses." },
@@ -211,7 +214,7 @@ export async function POST(
       );
     }
 
-    const db = getDb();
+    const db = await getDb();
     const data = parsed.data;
 
     if (data.action === "start") {
@@ -231,7 +234,9 @@ export async function POST(
       const sessionToken = crypto.randomBytes(20).toString("hex");
       const anonCode = `RESP-${Math.floor(2000 + Math.random() * 7999)}`;
       const isAnon =
-        full.settings.allow_anonymous && !data.respondentEmail && !data.respondentName;
+        full.settings.allow_anonymous &&
+        !data.respondentEmail &&
+        !data.respondentName;
 
       const initialCoverage: Record<string, CoverageLevel> = {};
       for (const dim of full.dimensions) {
@@ -247,47 +252,42 @@ export async function POST(
 
       const openingMsgId = newId();
 
-      db.exec("BEGIN");
-      try {
-        db.prepare(
-          `INSERT INTO respondents (id, workspace_id, anonymous_code, display_name, email, is_anonymous, consent_given, consent_timestamp, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          respondentId,
-          full.project.workspace_id,
-          anonCode,
-          isAnon ? null : data.respondentName?.trim() || null,
-          isAnon ? null : data.respondentEmail?.trim() || null,
-          isAnon ? 1 : 0,
-          data.consentGiven ? 1 : 0,
-          data.consentGiven ? ts : null,
-          ts
-        );
-
-        db.prepare(
-          `INSERT INTO collection_sessions (id, project_id, workspace_id, respondent_id, session_token, mode, status, turn_count, coverage_json, started_at, last_active_at)
-           VALUES (?, ?, ?, ?, ?, 'conversational', 'active', 0, ?, ?, ?)`
-        ).run(
-          sessionId,
-          full.project.id,
-          full.project.workspace_id,
-          respondentId,
-          sessionToken,
-          JSON.stringify(initialCoverage),
-          ts,
-          ts
-        );
-
-        db.prepare(
-          `INSERT INTO conversation_messages (id, session_id, role, content, dimension_id, is_clarification, created_at)
-           VALUES (?, ?, 'assistant', ?, ?, 0, ?)`
-        ).run(openingMsgId, sessionId, opening.message, opening.dimensionId, ts);
-
-        db.exec("COMMIT");
-      } catch (inner) {
-        db.exec("ROLLBACK");
-        throw inner;
-      }
+      await db.batch([
+        {
+          sql: `INSERT INTO respondents (id, workspace_id, anonymous_code, display_name, email, is_anonymous, consent_given, consent_timestamp, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          params: [
+            respondentId,
+            full.project.workspace_id,
+            anonCode,
+            isAnon ? null : data.respondentName?.trim() || null,
+            isAnon ? null : data.respondentEmail?.trim() || null,
+            isAnon ? 1 : 0,
+            data.consentGiven ? 1 : 0,
+            data.consentGiven ? ts : null,
+            ts,
+          ],
+        },
+        {
+          sql: `INSERT INTO collection_sessions (id, project_id, workspace_id, respondent_id, session_token, mode, status, turn_count, coverage_json, started_at, last_active_at)
+                VALUES (?, ?, ?, ?, ?, 'conversational', 'active', 0, ?, ?, ?)`,
+          params: [
+            sessionId,
+            full.project.id,
+            full.project.workspace_id,
+            respondentId,
+            sessionToken,
+            JSON.stringify(initialCoverage),
+            ts,
+            ts,
+          ],
+        },
+        {
+          sql: `INSERT INTO conversation_messages (id, session_id, role, content, dimension_id, is_clarification, created_at)
+                VALUES (?, ?, 'assistant', ?, ?, 0, ?)`,
+          params: [openingMsgId, sessionId, opening.message, opening.dimensionId, ts],
+        },
+      ]);
 
       return NextResponse.json(
         {
@@ -298,7 +298,7 @@ export async function POST(
           turnCount: 0,
           maxTurns: full.settings.max_turns,
           coverage: initialCoverage,
-          aiConfigured: isAiConfigured(),
+          aiConfigured: await isAiConfigured(),
           messages: [
             {
               id: openingMsgId,
@@ -313,15 +313,14 @@ export async function POST(
       );
     }
 
-    // Load active session
-    const sess = db
-      .prepare(
-        `SELECT cs.*, r.anonymous_code
-         FROM collection_sessions cs
-         JOIN respondents r ON r.id = cs.respondent_id
-         WHERE cs.session_token = ? AND cs.project_id = ?`
-      )
-      .get(data.sessionToken, full.project.id) as Record<string, unknown> | undefined;
+    const sess = await db.queryOne(
+      `SELECT cs.*, r.anonymous_code
+       FROM collection_sessions cs
+       JOIN respondents r ON r.id = cs.respondent_id
+       WHERE cs.session_token = ? AND cs.project_id = ?`,
+      data.sessionToken,
+      full.project.id
+    );
 
     if (!sess) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
@@ -336,7 +335,7 @@ export async function POST(
     const sessionId = String(sess.id);
 
     if (data.action === "conclude") {
-      const subId = finalizeConversationSubmission({
+      const subId = await finalizeConversationSubmission({
         sessionId,
         projectId: full.project.id,
         workspaceId: full.project.workspace_id,
@@ -354,38 +353,44 @@ export async function POST(
       });
     }
 
-    // action === "message"
     const cleanText = data.content.trim();
     if (!cleanText) {
-      return NextResponse.json({ error: "Message cannot be empty." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Message cannot be empty." },
+        { status: 400 }
+      );
     }
 
-    // Persist respondent's verbatim message FIRST before any AI call
     const respMsgId = newId();
     const ts = nowIso();
     const nextTurnCount = Number(sess.turn_count) + 1;
 
-    db.prepare(
-      `INSERT INTO conversation_messages (id, session_id, role, content, is_clarification, created_at)
-       VALUES (?, ?, 'respondent', ?, 0, ?)`
-    ).run(respMsgId, sessionId, cleanText, ts);
+    await db.batch([
+      {
+        sql: `INSERT INTO conversation_messages (id, session_id, role, content, is_clarification, created_at)
+              VALUES (?, ?, 'respondent', ?, 0, ?)`,
+        params: [respMsgId, sessionId, cleanText, ts],
+      },
+      {
+        sql: `UPDATE collection_sessions SET turn_count = ?, last_active_at = ? WHERE id = ?`,
+        params: [nextTurnCount, ts, sessionId],
+      },
+    ]);
 
-    db.prepare(
-      `UPDATE collection_sessions SET turn_count = ?, last_active_at = ? WHERE id = ?`
-    ).run(nextTurnCount, ts, sessionId);
-
-    // Load compact session state for contextual questioning
     const existingContext = (
-      db
-        .prepare("SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC")
-        .all(sessionId) as Array<Record<string, unknown>>
+      await db.queryAll(
+        "SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC",
+        sessionId
+      )
     ).map((c) => ({
       id: String(c.id),
       session_id: String(c.session_id),
       submission_id: c.submission_id ? String(c.submission_id) : null,
       category: c.category as SessionContextItem["category"],
       description: String(c.description),
-      evidence_message_id: c.evidence_message_id ? String(c.evidence_message_id) : null,
+      evidence_message_id: c.evidence_message_id
+        ? String(c.evidence_message_id)
+        : null,
       evidence_quote: String(c.evidence_quote ?? ""),
       provenance_type: c.provenance_type as SessionContextItem["provenance_type"],
       confidence: c.confidence as SessionContextItem["confidence"],
@@ -394,11 +399,10 @@ export async function POST(
     }));
 
     const recentMsgs = (
-      db
-        .prepare(
-          `SELECT role, content FROM conversation_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT 8`
-        )
-        .all(sessionId) as Array<Record<string, unknown>>
+      await db.queryAll(
+        `SELECT role, content FROM conversation_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT 8`,
+        sessionId
+      )
     )
       .reverse()
       .map((m) => ({ role: String(m.role), content: String(m.content) }));
@@ -425,47 +429,48 @@ export async function POST(
     const aiTs = nowIso();
     const mergedCoverage = { ...currentCoverage, ...turnResult.coverage_updates };
 
-    db.prepare(
-      `INSERT INTO conversation_messages (id, session_id, role, content, dimension_id, is_clarification, created_at)
-       VALUES (?, ?, 'assistant', ?, ?, ?, ?)`
-    ).run(
-      aiMsgId,
-      sessionId,
-      turnResult.assistant_message,
-      turnResult.target_dimension_id ?? null,
-      turnResult.is_clarification ? 1 : 0,
-      aiTs
-    );
+    const afterStmts: Array<{ sql: string; params: SqlParam[] }> = [
+      {
+        sql: `INSERT INTO conversation_messages (id, session_id, role, content, dimension_id, is_clarification, created_at)
+              VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
+        params: [
+          aiMsgId,
+          sessionId,
+          turnResult.assistant_message,
+          turnResult.target_dimension_id ?? null,
+          turnResult.is_clarification ? 1 : 0,
+          aiTs,
+        ],
+      },
+      ...turnResult.context_additions.map((item) => ({
+        sql: `INSERT INTO session_context (
+                id, session_id, category, description, evidence_message_id, evidence_quote,
+                provenance_type, confidence, dimension_id, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          newId(),
+          sessionId,
+          item.category,
+          item.description,
+          respMsgId,
+          item.evidence_quote,
+          item.provenance_type,
+          item.confidence,
+          item.dimension_id ?? null,
+          aiTs,
+        ] as SqlParam[],
+      })),
+      {
+        sql: `UPDATE collection_sessions SET coverage_json = ?, last_active_at = ? WHERE id = ?`,
+        params: [JSON.stringify(mergedCoverage), aiTs, sessionId],
+      },
+    ];
 
-    const insCtx = db.prepare(
-      `INSERT INTO session_context (
-        id, session_id, category, description, evidence_message_id, evidence_quote,
-        provenance_type, confidence, dimension_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-
-    for (const item of turnResult.context_additions) {
-      insCtx.run(
-        newId(),
-        sessionId,
-        item.category,
-        item.description,
-        respMsgId,
-        item.evidence_quote,
-        item.provenance_type,
-        item.confidence,
-        item.dimension_id ?? null,
-        aiTs
-      );
-    }
-
-    db.prepare(
-      `UPDATE collection_sessions SET coverage_json = ?, last_active_at = ? WHERE id = ?`
-    ).run(JSON.stringify(mergedCoverage), aiTs, sessionId);
+    await db.batch(afterStmts);
 
     let submissionId: string | null = null;
     if (turnResult.should_conclude) {
-      submissionId = finalizeConversationSubmission({
+      submissionId = await finalizeConversationSubmission({
         sessionId,
         projectId: full.project.id,
         workspaceId: full.project.workspace_id,

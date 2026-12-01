@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { getDb, newId } from "./sqlite";
+import { getDb, newId, type SqlParam } from "./sqlite";
 
 export const DEMO_USER_EMAIL = "researcher@ccrforms.dev";
 export const DEMO_USER_PASS = "demo1234";
@@ -9,28 +9,31 @@ function daysAgo(days: number, hoursOffset = 0): string {
   return d.toISOString();
 }
 
-export function ensureSeeded(): void {
+export async function ensureSeeded(): Promise<void> {
   if (globalThis.__ccrDbSeeded) return;
-  const db = getDb();
+  const db = await getDb();
 
-  const existing = db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .get(DEMO_USER_EMAIL) as { id: string } | undefined;
+  const existing = await db.queryOne<{ id: string }>(
+    "SELECT id FROM users WHERE email = ?",
+    DEMO_USER_EMAIL
+  );
   if (existing) {
     globalThis.__ccrDbSeeded = true;
     return;
   }
 
-  const hash = bcrypt.hashSync(DEMO_USER_PASS, 10);
+  const hash = bcrypt.hashSync(DEMO_USER_PASS, 8);
   const userId = newId();
   const collaboratorId = newId();
   const workspaceId = newId();
   const created = daysAgo(14);
 
-  db.prepare(
+  const stmts: Array<{ sql: string; params: SqlParam[] }> = [];
+  const push = (sql: string, ...params: SqlParam[]) => stmts.push({ sql, params });
+
+  push(
     `INSERT INTO users (id, email, password_hash, name, intended_use, onboarding_completed, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
     userId,
     DEMO_USER_EMAIL,
     hash,
@@ -40,10 +43,9 @@ export function ensureSeeded(): void {
     created
   );
 
-  db.prepare(
+  push(
     `INSERT INTO users (id, email, password_hash, name, intended_use, onboarding_completed, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
     collaboratorId,
     "analyst@ccrforms.dev",
     hash,
@@ -53,18 +55,34 @@ export function ensureSeeded(): void {
     daysAgo(12)
   );
 
-  db.prepare(
+  push(
     `INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(workspaceId, "Northbridge Research Lab", "northbridge-lab", userId, created, created);
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    workspaceId,
+    "Northbridge Research Lab",
+    "northbridge-lab",
+    userId,
+    created,
+    created
+  );
 
-  db.prepare(
-    `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`
-  ).run(newId(), workspaceId, userId, "owner", created);
+  push(
+    `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+    newId(),
+    workspaceId,
+    userId,
+    "owner",
+    created
+  );
 
-  db.prepare(
-    `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`
-  ).run(newId(), workspaceId, collaboratorId, "researcher", daysAgo(12));
+  push(
+    `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+    newId(),
+    workspaceId,
+    collaboratorId,
+    "researcher",
+    daysAgo(12)
+  );
 
   // =========================================================================
   // DEMO PROJECT 1: Flagship Mixed-Mode Study (Respondent Choice: Form + AI)
@@ -74,12 +92,11 @@ export function ensureSeeded(): void {
   const s1Id = newId();
   const s2Id = newId();
 
-  db.prepare(
+  push(
     `INSERT INTO projects (
       id, workspace_id, created_by, title, description, slug, folder_name, status,
       collection_mode, default_interface, is_demo, published_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 'both', 'conversational', 1, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 'both', 'conversational', 1, ?, ?, ?)`,
     p1Id,
     workspaceId,
     userId,
@@ -92,13 +109,12 @@ export function ensureSeeded(): void {
     daysAgo(1)
   );
 
-  db.prepare(
+  push(
     `INSERT INTO project_settings (
       id, project_id, confirmation_message, consent_required, consent_text,
       ai_disclosure_text, allow_anonymous, require_auth, retention_days,
       target_respondent_group, conversation_tone, max_turns, completion_criteria, updated_at
-    ) VALUES (?, ?, ?, 1, ?, ?, 1, 0, 365, ?, 'warm_empathetic', 8, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, 1, ?, ?, 1, 0, 365, ?, 'warm_empathetic', 8, ?, ?)`,
     newId(),
     p1Id,
     "Thank you for sharing your academic experiences. Your response has been recorded anonymously to help improve university teaching and support services.",
@@ -109,22 +125,18 @@ export function ensureSeeded(): void {
     daysAgo(10)
   );
 
-  const obj1Id = newId();
-  const obj2Id = newId();
-  db.prepare(
-    `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(
-    obj1Id,
+  push(
+    `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    newId(),
     p1Id,
     "Identify primary instructional and self-regulation barriers to academic performance",
     "Distinguish between lecture comprehension barriers, study habit patterns, and resource or financial pressures.",
     0,
     daysAgo(12)
   );
-  db.prepare(
-    `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(
-    obj2Id,
+  push(
+    `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    newId(),
     p1Id,
     "Evaluate effectiveness of existing university academic support",
     "Determine whether office hours, tutoring, and course materials meet student needs.",
@@ -147,16 +159,22 @@ export function ensureSeeded(): void {
   ] as const;
 
   for (const [id, name, desc, prio, prompts, idx] of dimensions) {
-    db.prepare(
+    push(
       `INSERT INTO research_dimensions (id, project_id, name, description, priority, exploration_prompts_json, order_index, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, p1Id, name, desc, prio, JSON.stringify(prompts), idx, daysAgo(12));
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      p1Id,
+      name,
+      desc,
+      prio,
+      JSON.stringify(prompts),
+      idx,
+      daysAgo(12)
+    );
   }
 
-  // Form + Sections + Questions + Conditional Rule
-  db.prepare(
-    `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 3, ?)`
-  ).run(
+  push(
+    `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 3, ?)`,
     f1Id,
     p1Id,
     "University Student Academic Performance Study",
@@ -164,13 +182,20 @@ export function ensureSeeded(): void {
     daysAgo(10)
   );
 
-  db.prepare(
-    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 0, 0)`
-  ).run(s1Id, f1Id, "Academic Background & Experience", "Basic context about your coursework and current satisfaction.");
-
-  db.prepare(
-    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 1, 1)`
-  ).run(s2Id, f1Id, "Instruction, Study Habits & Support", "Deeper questions on learning barriers and university support.");
+  push(
+    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 0, 0)`,
+    s1Id,
+    f1Id,
+    "Academic Background & Experience",
+    "Basic context about your coursework and current satisfaction."
+  );
+  push(
+    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 1, 1)`,
+    s2Id,
+    f1Id,
+    "Instruction, Study Habits & Support",
+    "Deeper questions on learning barriers and university support."
+  );
 
   const qYear = newId();
   const qSatisfaction = newId();
@@ -180,20 +205,17 @@ export function ensureSeeded(): void {
   const qStudyHours = newId();
   const qOpenDetail = newId();
 
-  const insertQ = db.prepare(
-    `INSERT INTO questions (id, form_id, section_id, type, title, description, placeholder, required, order_index, validation_json, dimension_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const insertOpt = db.prepare(
-    `INSERT INTO question_options (id, question_id, label, value, order_index) VALUES (?, ?, ?, ?, ?)`
-  );
+  const qSql = `INSERT INTO questions (id, form_id, section_id, type, title, description, placeholder, required, order_index, validation_json, dimension_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const optSql = `INSERT INTO question_options (id, question_id, label, value, order_index) VALUES (?, ?, ?, ?, ?)`;
 
-  insertQ.run(qYear, f1Id, s1Id, "dropdown", "Current Year of Study", "", "Select your year", 1, 0, "{}", null);
+  push(qSql, qYear, f1Id, s1Id, "dropdown", "Current Year of Study", "", "Select your year", 1, 0, "{}", null);
   ["Year 1", "Year 2", "Year 3", "Year 4+"].forEach((opt, i) =>
-    insertOpt.run(newId(), qYear, opt, opt, i)
+    push(optSql, newId(), qYear, opt, opt, i)
   );
 
-  insertQ.run(
+  push(
+    qSql,
     qSatisfaction,
     f1Id,
     s1Id,
@@ -207,7 +229,8 @@ export function ensureSeeded(): void {
     dimStudy
   );
 
-  insertQ.run(
+  push(
+    qSql,
     qBarrier,
     f1Id,
     s2Id,
@@ -226,9 +249,10 @@ export function ensureSeeded(): void {
     "Balancing part-time work or family duties",
     "Lack of alignment between lectures and exams",
     "Limited access to textbooks or quiet study spaces",
-  ].forEach((opt, i) => insertOpt.run(newId(), qBarrier, opt, opt, i));
+  ].forEach((opt, i) => push(optSql, newId(), qBarrier, opt, opt, i));
 
-  insertQ.run(
+  push(
+    qSql,
     qAttend,
     f1Id,
     s2Id,
@@ -242,7 +266,8 @@ export function ensureSeeded(): void {
     dimAttendance
   );
 
-  insertQ.run(
+  push(
+    qSql,
     qMissFollowup,
     f1Id,
     s2Id,
@@ -256,7 +281,8 @@ export function ensureSeeded(): void {
     dimAttendance
   );
 
-  insertQ.run(
+  push(
+    qSql,
     qStudyHours,
     f1Id,
     s2Id,
@@ -270,7 +296,8 @@ export function ensureSeeded(): void {
     dimStudy
   );
 
-  insertQ.run(
+  push(
+    qSql,
     qOpenDetail,
     f1Id,
     s2Id,
@@ -284,38 +311,43 @@ export function ensureSeeded(): void {
     dimResources
   );
 
-  // Conditional rule: show qMissFollowup only if qAttend == "Yes"
-  db.prepare(
+  push(
     `INSERT INTO conditional_rules (id, form_id, source_question_id, operator, value, action, target_id)
-     VALUES (?, ?, ?, 'equals', 'Yes', 'show_question', ?)`
-  ).run(newId(), f1Id, qAttend, qMissFollowup);
+     VALUES (?, ?, ?, 'equals', 'Yes', 'show_question', ?)`,
+    newId(),
+    f1Id,
+    qAttend,
+    qMissFollowup
+  );
 
-  // --- Seed 6 Realistic Submissions (3 Form + 3 Conversational) ---
   const respondentSpecs = [
-    { code: "RESP-1041", mode: "form" as const, days: 8, dur: 245, year: "Year 2", conf: "2", barrier: "Lecture pacing or unclear explanations", skipped: "Yes", missReason: "Lectures move through derivations too fast without pausing, so I stopped going and tried to rewatch at 0.75x speed.", hours: "10", open: "In Linear Algebra, the slides skip intermediate algebra steps. Office hours are always packed with 20 students." },
-    { code: "RESP-1042", mode: "form" as const, days: 6, dur: 198, year: "Year 3", conf: "3", barrier: "Procrastination and inconsistent study routines", skipped: "No", missReason: "", hours: "8", open: "I understand material when I finally sit down, but without weekly low-stakes quizzes I delay studying until 4 days before midterms." },
-    { code: "RESP-1043", mode: "form" as const, days: 4, dur: 312, year: "Year 2", conf: "2", barrier: "Balancing part-time work or family duties", skipped: "Yes", missReason: "I work 22 hours a week in retail to cover rent, and evening shifts leave me exhausted for 8am lectures.", hours: "7", open: "When assignments cluster in week 8, I have to choose between picking up shifts and finishing problem sets." },
+    { code: "RESP-1041", days: 8, dur: 245, year: "Year 2", conf: "2", barrier: "Lecture pacing or unclear explanations", skipped: "Yes", missReason: "Lectures move through derivations too fast without pausing, so I stopped going and tried to rewatch at 0.75x speed.", hours: "10", open: "In Linear Algebra, the slides skip intermediate algebra steps. Office hours are always packed with 20 students." },
+    { code: "RESP-1042", days: 6, dur: 198, year: "Year 3", conf: "3", barrier: "Procrastination and inconsistent study routines", skipped: "No", missReason: "", hours: "8", open: "I understand material when I finally sit down, but without weekly low-stakes quizzes I delay studying until 4 days before midterms." },
+    { code: "RESP-1043", days: 4, dur: 312, year: "Year 2", conf: "2", barrier: "Balancing part-time work or family duties", skipped: "Yes", missReason: "I work 22 hours a week in retail to cover rent, and evening shifts leave me exhausted for 8am lectures.", hours: "7", open: "When assignments cluster in week 8, I have to choose between picking up shifts and finishing problem sets." },
   ];
 
   const subIds: string[] = [];
-  const respIds: string[] = [];
+  const ansSql = `INSERT INTO submission_answers (id, submission_id, question_id, raw_value, parsed_value_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`;
 
   for (const r of respondentSpecs) {
     const rId = newId();
     const subId = newId();
     const ts = daysAgo(r.days);
-    respIds.push(rId);
     subIds.push(subId);
 
-    db.prepare(
+    push(
       `INSERT INTO respondents (id, workspace_id, anonymous_code, is_anonymous, demographics_json, consent_given, consent_timestamp, created_at)
-       VALUES (?, ?, ?, 1, ?, 1, ?, ?)`
-    ).run(rId, workspaceId, r.code, JSON.stringify({ year: r.year }), ts, ts);
-
-    db.prepare(
+       VALUES (?, ?, ?, 1, ?, 1, ?, ?)`,
+      rId,
+      workspaceId,
+      r.code,
+      JSON.stringify({ year: r.year }),
+      ts,
+      ts
+    );
+    push(
       `INSERT INTO submissions (id, project_id, workspace_id, respondent_id, collection_mode, status, processing_status, duration_seconds, summary, categories_json, is_demo, submitted_at)
-       VALUES (?, ?, ?, ?, 'form', 'completed', 'processed', ?, ?, ?, 1, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, 'form', 'completed', 'processed', ?, ?, ?, 1, ?)`,
       subId,
       p1Id,
       workspaceId,
@@ -326,21 +358,17 @@ export function ensureSeeded(): void {
       ts
     );
 
-    const insA = db.prepare(
-      `INSERT INTO submission_answers (id, submission_id, question_id, raw_value, parsed_value_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-    );
-    insA.run(newId(), subId, qYear, r.year, JSON.stringify(r.year), ts);
-    insA.run(newId(), subId, qSatisfaction, r.conf, JSON.stringify(Number(r.conf)), ts);
-    insA.run(newId(), subId, qBarrier, r.barrier, JSON.stringify(r.barrier), ts);
-    insA.run(newId(), subId, qAttend, r.skipped, JSON.stringify(r.skipped), ts);
+    push(ansSql, newId(), subId, qYear, r.year, JSON.stringify(r.year), ts);
+    push(ansSql, newId(), subId, qSatisfaction, r.conf, JSON.stringify(Number(r.conf)), ts);
+    push(ansSql, newId(), subId, qBarrier, r.barrier, JSON.stringify(r.barrier), ts);
+    push(ansSql, newId(), subId, qAttend, r.skipped, JSON.stringify(r.skipped), ts);
     if (r.missReason) {
-      insA.run(newId(), subId, qMissFollowup, r.missReason, JSON.stringify(r.missReason), ts);
+      push(ansSql, newId(), subId, qMissFollowup, r.missReason, JSON.stringify(r.missReason), ts);
     }
-    insA.run(newId(), subId, qStudyHours, r.hours, JSON.stringify(Number(r.hours)), ts);
-    insA.run(newId(), subId, qOpenDetail, r.open, JSON.stringify(r.open), ts);
+    push(ansSql, newId(), subId, qStudyHours, r.hours, JSON.stringify(Number(r.hours)), ts);
+    push(ansSql, newId(), subId, qOpenDetail, r.open, JSON.stringify(r.open), ts);
   }
 
-  // Conversational Submissions (3 rich adaptive interviews with full transcripts & session_context)
   const convSpecs = [
     {
       code: "RESP-2011",
@@ -418,18 +446,21 @@ export function ensureSeeded(): void {
     const sessId = newId();
     const subId = newId();
     const ts = daysAgo(c.days);
-    respIds.push(rId);
     subIds.push(subId);
 
-    db.prepare(
+    push(
       `INSERT INTO respondents (id, workspace_id, anonymous_code, is_anonymous, demographics_json, consent_given, consent_timestamp, created_at)
-       VALUES (?, ?, ?, 1, '{}', 1, ?, ?)`
-    ).run(rId, workspaceId, c.code, ts, ts);
+       VALUES (?, ?, ?, 1, '{}', 1, ?, ?)`,
+      rId,
+      workspaceId,
+      c.code,
+      ts,
+      ts
+    );
 
-    db.prepare(
+    push(
       `INSERT INTO collection_sessions (id, project_id, workspace_id, respondent_id, session_token, mode, status, turn_count, coverage_json, started_at, last_active_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', ?, ?, ?, ?, ?)`,
       sessId,
       p1Id,
       workspaceId,
@@ -442,10 +473,9 @@ export function ensureSeeded(): void {
       ts
     );
 
-    db.prepare(
+    push(
       `INSERT INTO submissions (id, project_id, workspace_id, respondent_id, session_id, collection_mode, status, processing_status, duration_seconds, summary, categories_json, is_demo, submitted_at)
-       VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', 'processed', ?, ?, ?, 1, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, 'conversational', 'completed', 'processed', ?, ?, ?, 1, ?)`,
       subId,
       p1Id,
       workspaceId,
@@ -462,17 +492,24 @@ export function ensureSeeded(): void {
       const mId = newId();
       const mTs = new Date(new Date(ts).getTime() + idx * 35_000).toISOString();
       if (m.role === "respondent") lastRespMsgId = mId;
-      db.prepare(
+      push(
         `INSERT INTO conversation_messages (id, session_id, submission_id, role, content, dimension_id, is_clarification, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(mId, sessId, subId, m.role, m.text, m.dim, m.clar, mTs);
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        mId,
+        sessId,
+        subId,
+        m.role,
+        m.text,
+        m.dim,
+        m.clar,
+        mTs
+      );
     });
 
     for (const ctx of c.contexts) {
-      db.prepare(
+      push(
         `INSERT INTO session_context (id, session_id, submission_id, category, description, evidence_message_id, evidence_quote, provenance_type, confidence, dimension_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(),
         sessId,
         subId,
@@ -488,7 +525,6 @@ export function ensureSeeded(): void {
     }
   }
 
-  // Seed Extracted Findings, Themes, Theme Evidence, AI Insights (4 Epistemic Categories), and 1 Full Report for Project 1
   const t1Id = newId();
   const t2Id = newId();
   const t3Id = newId();
@@ -502,10 +538,20 @@ export function ensureSeeded(): void {
   ] as const;
 
   for (const [id, name, desc, dimId, freq, pct] of themesData) {
-    db.prepare(
+    push(
       `INSERT INTO themes (id, project_id, workspace_id, name, description, dimension_id, is_excluded, frequency_count, respondent_percentage, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
-    ).run(id, p1Id, workspaceId, name, desc, dimId, freq, pct, daysAgo(1), daysAgo(1));
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+      id,
+      p1Id,
+      workspaceId,
+      name,
+      desc,
+      dimId,
+      freq,
+      pct,
+      daysAgo(1),
+      daysAgo(1)
+    );
   }
 
   const evidenceSeed = [
@@ -523,10 +569,9 @@ export function ensureSeeded(): void {
 
   for (const [themeId, subId, code, quote] of evidenceSeed) {
     const fId = newId();
-    db.prepare(
+    push(
       `INSERT INTO extracted_findings (id, submission_id, project_id, workspace_id, finding_type, content, normalized_category, evidence_quote, source_type, confidence, created_at)
-       VALUES (?, ?, ?, ?, 'challenge', ?, 'Academic Barrier', ?, ?, 'high', ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, 'challenge', ?, 'Academic Barrier', ?, ?, 'high', ?)`,
       fId,
       subId,
       p1Id,
@@ -536,10 +581,17 @@ export function ensureSeeded(): void {
       code.startsWith("RESP-2") ? "conversation_message" : "form_answer",
       daysAgo(1)
     );
-    db.prepare(
+    push(
       `INSERT INTO theme_evidence (id, theme_id, submission_id, finding_id, quote, respondent_code, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(newId(), themeId, subId, fId, quote, code, daysAgo(1));
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      newId(),
+      themeId,
+      subId,
+      fId,
+      quote,
+      code,
+      daysAgo(1)
+    );
   }
 
   const insightsSeed = [
@@ -594,10 +646,9 @@ export function ensureSeeded(): void {
   ];
 
   for (const ins of insightsSeed) {
-    db.prepare(
+    push(
       `INSERT INTO ai_insights (id, project_id, workspace_id, category, title, description, confidence_level, confidence_explanation, evidence_refs_json, is_verified, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newId(),
       p1Id,
       workspaceId,
@@ -612,7 +663,6 @@ export function ensureSeeded(): void {
     );
   }
 
-  // Seed 1 Complete 13-Section Report for Project 1
   const reportSections = [
     { key: "title", title: "1. Research Title", content: "University Student Academic Performance Study — Mixed-Mode Pilot Report (Sample Dataset)" },
     { key: "executive_summary", title: "2. Executive Summary", content: "Across 6 pilot submissions (3 traditional form, 3 AI conversational interviews), undergraduate academic struggles clustered around four actionable areas: rapid lecture pacing without worked examples (50%), deadline-driven or passive study routines (50%), scheduling conflicts between part-time work/commuting and support hours (33%), and overcrowded physical study resources (33%)." },
@@ -629,10 +679,9 @@ export function ensureSeeded(): void {
     { key: "supporting_evidence", title: "13. Supporting Evidence", content: "• [RESP-1041]: \"Lectures move through derivations too fast without pausing, so I stopped going and tried to rewatch at 0.75x speed.\"\n• [RESP-2011]: \"A mix of feeling overwhelmed by the backlog from fast lectures and only feeling real urgency a week before an exam.\"\n• [RESP-2012]: \"Office hours are always between 1pm and 3pm when I'm commuting or working my part-time library job.\"\n• [RESP-2013]: \"Joining an informal study group in week 7 helped way more than anything else.\"" },
   ];
 
-  db.prepare(
+  push(
     `INSERT INTO reports (id, project_id, workspace_id, title, status, sections_json, generated_by, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'final', ?, 'ai', 1, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, 'final', ?, 'ai', 1, ?, ?)`,
     newId(),
     p1Id,
     workspaceId,
@@ -642,19 +691,16 @@ export function ensureSeeded(): void {
     daysAgo(1)
   );
 
-  // =========================================================================
   // DEMO PROJECT 2: Traditional Form Project (Remote Work Pulse)
-  // =========================================================================
   const p2Id = newId();
   const f2Id = newId();
   const s2_1 = newId();
 
-  db.prepare(
+  push(
     `INSERT INTO projects (
       id, workspace_id, created_by, title, description, slug, folder_name, status,
       collection_mode, default_interface, is_demo, published_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 'form_only', 'form', 1, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 'form_only', 'form', 1, ?, ?, ?)`,
     p2Id,
     workspaceId,
     userId,
@@ -667,29 +713,41 @@ export function ensureSeeded(): void {
     daysAgo(2)
   );
 
-  db.prepare(
-    `INSERT INTO project_settings (id, project_id, target_respondent_group, updated_at) VALUES (?, ?, ?, ?)`
-  ).run(newId(), p2Id, "Full-time remote and hybrid employees", daysAgo(7));
+  push(
+    `INSERT INTO project_settings (id, project_id, target_respondent_group, updated_at) VALUES (?, ?, ?, ?)`,
+    newId(),
+    p2Id,
+    "Full-time remote and hybrid employees",
+    daysAgo(7)
+  );
 
-  db.prepare(
-    `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 1, ?)`
-  ).run(f2Id, p2Id, "Remote Work Productivity & Wellbeing Pulse", "Anonymous 3-minute quarterly check-in.", daysAgo(7));
+  push(
+    `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 1, ?)`,
+    f2Id,
+    p2Id,
+    "Remote Work Productivity & Wellbeing Pulse",
+    "Anonymous 3-minute quarterly check-in.",
+    daysAgo(7)
+  );
 
-  db.prepare(
-    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 0, 0)`
-  ).run(s2_1, f2Id, "Weekly Rhythm & Collaboration", "Help us understand how meetings and tools affect deep work.");
+  push(
+    `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, ?, ?, 0, 0)`,
+    s2_1,
+    f2Id,
+    "Weekly Rhythm & Collaboration",
+    "Help us understand how meetings and tools affect deep work."
+  );
 
   const p2q1 = newId();
   const p2q2 = newId();
   const p2q3 = newId();
-  insertQ.run(p2q1, f2Id, s2_1, "rating", "Rate your ability to get uninterrupted deep work this week", "", "", 1, 0, JSON.stringify({ ratingMax: 5 }), null);
-  insertQ.run(p2q2, f2Id, s2_1, "multiple_choice", "Which factors most fragmented your schedule?", "", "", 0, 1, "{}", null);
+  push(qSql, p2q1, f2Id, s2_1, "rating", "Rate your ability to get uninterrupted deep work this week", "", "", 1, 0, JSON.stringify({ ratingMax: 5 }), null);
+  push(qSql, p2q2, f2Id, s2_1, "multiple_choice", "Which factors most fragmented your schedule?", "", "", 0, 1, "{}", null);
   ["Back-to-back video calls", "Constant chat notifications", "Unclear async handoffs", "Time zone overlap"].forEach((o, i) =>
-    insertOpt.run(newId(), p2q2, o, o, i)
+    push(optSql, newId(), p2q2, o, o, i)
   );
-  insertQ.run(p2q3, f2Id, s2_1, "long_text", "One change that would most improve your team's workflow", "", "Be specific...", 0, 2, "{}", null);
+  push(qSql, p2q3, f2Id, s2_1, "long_text", "One change that would most improve your team's workflow", "", "Be specific...", 0, 2, "{}", null);
 
-  // Add 2 demo submissions to Project 2
   const p2Subs = [
     { code: "RESP-3001", days: 5, rating: "3", factors: ["Back-to-back video calls", "Constant chat notifications"], note: "Protect Tuesday and Thursday mornings as no-meeting deep work blocks." },
     { code: "RESP-3002", days: 2, rating: "4", factors: ["Time zone overlap"], note: "Record product demos asynchronously instead of requiring live attendance across 4 time zones." },
@@ -698,23 +756,30 @@ export function ensureSeeded(): void {
     const rId = newId();
     const sId = newId();
     const ts = daysAgo(ps.days);
-    db.prepare(
+    push(
       `INSERT INTO respondents (id, workspace_id, anonymous_code, is_anonymous, consent_given, consent_timestamp, created_at)
-       VALUES (?, ?, ?, 1, 1, ?, ?)`
-    ).run(rId, workspaceId, ps.code, ts, ts);
-    db.prepare(
-      `INSERT INTO submissions (id, project_id, workspace_id, respondent_id, collection_mode, status, processing_status, duration_seconds, summary, categories_json, is_demo, submitted_at)
-       VALUES (?, ?, ?, ?, 'form', 'completed', 'processed', 142, ?, '["Workflow"]', 1, ?)`
-    ).run(sId, p2Id, workspaceId, rId, `Deep work rating ${ps.rating}/5; flagged ${ps.factors.join(", ")}.`, ts);
-    const insA = db.prepare(
-      `INSERT INTO submission_answers (id, submission_id, question_id, raw_value, parsed_value_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, 1, 1, ?, ?)`,
+      rId,
+      workspaceId,
+      ps.code,
+      ts,
+      ts
     );
-    insA.run(newId(), sId, p2q1, ps.rating, JSON.stringify(Number(ps.rating)), ts);
-    insA.run(newId(), sId, p2q2, ps.factors.join(", "), JSON.stringify(ps.factors), ts);
-    insA.run(newId(), sId, p2q3, ps.note, JSON.stringify(ps.note), ts);
+    push(
+      `INSERT INTO submissions (id, project_id, workspace_id, respondent_id, collection_mode, status, processing_status, duration_seconds, summary, categories_json, is_demo, submitted_at)
+       VALUES (?, ?, ?, ?, 'form', 'completed', 'processed', 142, ?, '["Workflow"]', 1, ?)`,
+      sId,
+      p2Id,
+      workspaceId,
+      rId,
+      `Deep work rating ${ps.rating}/5; flagged ${ps.factors.join(", ")}.`,
+      ts
+    );
+    push(ansSql, newId(), sId, p2q1, ps.rating, JSON.stringify(Number(ps.rating)), ts);
+    push(ansSql, newId(), sId, p2q2, ps.factors.join(", "), JSON.stringify(ps.factors), ts);
+    push(ansSql, newId(), sId, p2q3, ps.note, JSON.stringify(ps.note), ts);
   }
 
-  // Seed Audit Logs for Dashboard Recent Activity
   const auditEvents = [
     [daysAgo(10), "project.published", "project", p1Id, { title: "University Student Academic Performance Study" }],
     [daysAgo(7), "project.published", "project", p2Id, { title: "Remote Work Productivity & Wellbeing Pulse" }],
@@ -724,10 +789,23 @@ export function ensureSeeded(): void {
   ] as const;
 
   for (const [ts, action, entityType, entityId, meta] of auditEvents) {
-    db.prepare(
+    push(
       `INSERT INTO audit_logs (id, workspace_id, user_id, action, entity_type, entity_id, metadata_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(newId(), workspaceId, userId, action, entityType, entityId, JSON.stringify(meta), ts);
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      newId(),
+      workspaceId,
+      userId,
+      action,
+      entityType,
+      entityId,
+      JSON.stringify(meta),
+      ts
+    );
+  }
+
+  // Execute in chunks of 40 so D1 batch stays fast and well within statement limits
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
   }
 
   globalThis.__ccrDbSeeded = true;

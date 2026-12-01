@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getFullProjectBySlug } from "@/lib/db/projects";
-import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
-import { computeVisibility, validateQuestionAnswer, type AnswerMap } from "@/lib/form-logic";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
+import {
+  computeVisibility,
+  validateQuestionAnswer,
+  type AnswerMap,
+} from "@/lib/form-logic";
 import { extractFindingsForSubmission } from "@/lib/ai/services/response-extraction";
 
 const submitSchema = z.object({
@@ -15,7 +19,6 @@ const submitSchema = z.object({
   accessCode: z.string().optional(),
 });
 
-// Simple in-memory idempotency guard for duplicate double-clicks
 const recentSubmissionKeys = new Map<string, string>();
 
 export async function POST(
@@ -23,7 +26,7 @@ export async function POST(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const full = getFullProjectBySlug(slug);
+  const full = await getFullProjectBySlug(slug);
   if (!full || full.project.status !== "published") {
     return NextResponse.json(
       { error: "This form is not currently accepting responses." },
@@ -43,7 +46,6 @@ export async function POST(
 
     const data = parsed.data;
 
-    // Duplicate submission protection
     if (data.clientSubmissionKey) {
       const existingSubId = recentSubmissionKeys.get(data.clientSubmissionKey);
       if (existingSubId) {
@@ -56,25 +58,31 @@ export async function POST(
       }
     }
 
-    // Access code check
     if (full.settings.access_code && data.accessCode !== full.settings.access_code) {
       return NextResponse.json({ error: "Invalid access code." }, { status: 403 });
     }
 
-    // Deadline & response limit checks
-    if (full.settings.deadline && new Date(full.settings.deadline).getTime() < Date.now()) {
-      return NextResponse.json({ error: "Collection deadline has passed." }, { status: 403 });
+    if (
+      full.settings.deadline &&
+      new Date(full.settings.deadline).getTime() < Date.now()
+    ) {
+      return NextResponse.json(
+        { error: "Collection deadline has passed." },
+        { status: 403 }
+      );
     }
 
-    const db = getDb();
+    const db = await getDb();
     if (full.settings.response_limit) {
-      const count = (
-        db
-          .prepare("SELECT COUNT(*) as c FROM submissions WHERE project_id = ?")
-          .get(full.project.id) as { c: number }
-      ).c;
-      if (count >= full.settings.response_limit) {
-        return NextResponse.json({ error: "Response limit reached." }, { status: 403 });
+      const row = await db.queryOne<{ c: number }>(
+        "SELECT COUNT(*) as c FROM submissions WHERE project_id = ?",
+        full.project.id
+      );
+      if (Number(row?.c ?? 0) >= full.settings.response_limit) {
+        return NextResponse.json(
+          { error: "Response limit reached." },
+          { status: 403 }
+        );
       }
     }
 
@@ -85,7 +93,6 @@ export async function POST(
       );
     }
 
-    // Validate visible answers
     const answerMap = data.answers as AnswerMap;
     const { visibleQuestionIds } = computeVisibility(
       full.questions,
@@ -117,7 +124,10 @@ export async function POST(
 
     if (answeredCount === 0 && full.questions.some((q) => q.type !== "statement")) {
       return NextResponse.json(
-        { error: "Cannot submit an empty response. Please answer at least one question." },
+        {
+          error:
+            "Cannot submit an empty response. Please answer at least one question.",
+        },
         { status: 400 }
       );
     }
@@ -126,64 +136,65 @@ export async function POST(
     const respondentId = newId();
     const submissionId = newId();
     const anonCode = `RESP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const isAnon = full.settings.allow_anonymous && !data.respondentEmail && !data.respondentName;
+    const isAnon =
+      full.settings.allow_anonymous && !data.respondentEmail && !data.respondentName;
 
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        `INSERT INTO respondents (id, workspace_id, anonymous_code, display_name, email, is_anonymous, consent_given, consent_timestamp, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        respondentId,
-        full.project.workspace_id,
-        anonCode,
-        isAnon ? null : data.respondentName?.trim() || null,
-        isAnon ? null : data.respondentEmail?.trim() || null,
-        isAnon ? 1 : 0,
-        data.consentGiven ? 1 : 0,
-        data.consentGiven ? ts : null,
-        ts
-      );
+    const stmts: Array<{ sql: string; params: SqlParam[] }> = [
+      {
+        sql: `INSERT INTO respondents (id, workspace_id, anonymous_code, display_name, email, is_anonymous, consent_given, consent_timestamp, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          respondentId,
+          full.project.workspace_id,
+          anonCode,
+          isAnon ? null : data.respondentName?.trim() || null,
+          isAnon ? null : data.respondentEmail?.trim() || null,
+          isAnon ? 1 : 0,
+          data.consentGiven ? 1 : 0,
+          data.consentGiven ? ts : null,
+          ts,
+        ],
+      },
+      {
+        sql: `INSERT INTO submissions (
+                id, project_id, workspace_id, respondent_id, collection_mode, status,
+                processing_status, duration_seconds, is_demo, submitted_at
+              ) VALUES (?, ?, ?, ?, 'form', 'completed', 'pending', ?, 0, ?)`,
+        params: [
+          submissionId,
+          full.project.id,
+          full.project.workspace_id,
+          respondentId,
+          data.durationSeconds ?? null,
+          ts,
+        ],
+      },
+    ];
 
-      db.prepare(
-        `INSERT INTO submissions (
-          id, project_id, workspace_id, respondent_id, collection_mode, status,
-          processing_status, duration_seconds, is_demo, submitted_at
-        ) VALUES (?, ?, ?, ?, 'form', 'completed', 'pending', ?, 0, ?)`
-      ).run(
-        submissionId,
-        full.project.id,
-        full.project.workspace_id,
-        respondentId,
-        data.durationSeconds ?? null,
-        ts
-      );
-
-      const insAnswer = db.prepare(
-        `INSERT INTO submission_answers (id, submission_id, question_id, raw_value, parsed_value_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      );
-
-      for (const q of full.questions) {
-        if (!visibleQuestionIds.has(q.id) || q.type === "statement") continue;
-        const val = answerMap[q.id];
-        if (val === undefined || val === null || val === "") continue;
-        const rawStr = Array.isArray(val) ? val.join(", ") : String(val);
-        insAnswer.run(newId(), submissionId, q.id, rawStr, JSON.stringify(val), ts);
-      }
-
-      db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(ts, full.project.id);
-      db.exec("COMMIT");
-    } catch (inner) {
-      db.exec("ROLLBACK");
-      throw inner;
+    for (const q of full.questions) {
+      if (!visibleQuestionIds.has(q.id) || q.type === "statement") continue;
+      const val = answerMap[q.id];
+      if (val === undefined || val === null || val === "") continue;
+      const rawStr = Array.isArray(val) ? val.join(", ") : String(val);
+      stmts.push({
+        sql: `INSERT INTO submission_answers (id, submission_id, question_id, raw_value, parsed_value_json, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        params: [newId(), submissionId, q.id, rawStr, JSON.stringify(val), ts],
+      });
     }
+
+    stmts.push({
+      sql: "UPDATE projects SET updated_at = ? WHERE id = ?",
+      params: [ts, full.project.id],
+    });
+
+    await db.batch(stmts);
 
     if (data.clientSubmissionKey) {
       recentSubmissionKeys.set(data.clientSubmissionKey, submissionId);
     }
 
-    logAudit({
+    await logAudit({
       workspaceId: full.project.workspace_id,
       action: "submission.received",
       entityType: "submission",
@@ -191,8 +202,12 @@ export async function POST(
       metadata: { mode: "form", project: full.project.title, respondent: anonCode },
     });
 
-    // Safe asynchronous extraction: failure NEVER loses or fails the respondent's submission!
-    extractFindingsForSubmission(submissionId).catch(() => {});
+    // Run extraction safely so a failed AI call never fails the saved submission
+    try {
+      await extractFindingsForSubmission(submissionId);
+    } catch {
+      // Raw submission is already durably saved
+    }
 
     return NextResponse.json(
       {

@@ -5,6 +5,7 @@ import { getAuthSession } from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
 import { getAiConfig, getRecentAiUsage } from "@/lib/ai/provider";
 import { isSupabaseConfigured } from "@/lib/supabase/server";
+import { getCloudflareEnv } from "@/lib/cloudflare-env";
 import { safeJsonParse } from "@/lib/utils";
 
 export async function GET(req: Request) {
@@ -13,31 +14,34 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const db = getDb();
+  const db = await getDb();
   const wsId = session.workspace.id;
   const url = new URL(req.url);
   const view = url.searchParams.get("view") ?? "overview";
 
   if (view === "respondents") {
-    const rows = db
-      .prepare(
-        `SELECT r.*,
-                COUNT(s.id) as submission_count,
-                MAX(s.submitted_at) as last_submission_at
-         FROM respondents r
-         LEFT JOIN submissions s ON s.respondent_id = r.id
-         WHERE r.workspace_id = ?
-         GROUP BY r.id
-         ORDER BY r.created_at DESC`
-      )
-      .all(wsId) as Array<Record<string, unknown>>;
+    const rows = await db.queryAll(
+      `SELECT r.*,
+              COUNT(s.id) as submission_count,
+              MAX(s.submitted_at) as last_submission_at
+       FROM respondents r
+       LEFT JOIN submissions s ON s.respondent_id = r.id
+       WHERE r.workspace_id = ?
+       GROUP BY r.id
+       ORDER BY r.created_at DESC`,
+      wsId
+    );
 
     return NextResponse.json({
       respondents: rows.map((r) => ({
         id: String(r.id),
         anonymous_code: String(r.anonymous_code),
-        display_name: r.is_anonymous ? null : (r.display_name ? String(r.display_name) : null),
-        email: r.is_anonymous ? null : (r.email ? String(r.email) : null),
+        display_name: r.is_anonymous
+          ? null
+          : r.display_name
+          ? String(r.display_name)
+          : null,
+        email: r.is_anonymous ? null : r.email ? String(r.email) : null,
         is_anonymous: Boolean(r.is_anonymous),
         demographics: safeJsonParse<Record<string, string>>(
           String(r.demographics_json ?? "{}"),
@@ -47,21 +51,22 @@ export async function GET(req: Request) {
         consent_timestamp: r.consent_timestamp ? String(r.consent_timestamp) : null,
         created_at: String(r.created_at),
         submission_count: Number(r.submission_count ?? 0),
-        last_submission_at: r.last_submission_at ? String(r.last_submission_at) : null,
+        last_submission_at: r.last_submission_at
+          ? String(r.last_submission_at)
+          : null,
       })),
     });
   }
 
   if (view === "reports") {
-    const rows = db
-      .prepare(
-        `SELECT rep.*, p.title as project_title, p.slug as project_slug
-         FROM reports rep
-         JOIN projects p ON p.id = rep.project_id
-         WHERE rep.workspace_id = ?
-         ORDER BY rep.updated_at DESC`
-      )
-      .all(wsId) as Array<Record<string, unknown>>;
+    const rows = await db.queryAll(
+      `SELECT rep.*, p.title as project_title, p.slug as project_slug
+       FROM reports rep
+       JOIN projects p ON p.id = rep.project_id
+       WHERE rep.workspace_id = ?
+       ORDER BY rep.updated_at DESC`,
+      wsId
+    );
 
     return NextResponse.json({
       reports: rows.map((r) => ({
@@ -80,28 +85,26 @@ export async function GET(req: Request) {
   }
 
   if (view === "insights") {
-    const rows = db
-      .prepare(
-        `SELECT i.*, p.title as project_title
-         FROM ai_insights i
-         JOIN projects p ON p.id = i.project_id
-         WHERE i.workspace_id = ?
-         ORDER BY i.created_at DESC
-         LIMIT 50`
-      )
-      .all(wsId) as Array<Record<string, unknown>>;
+    const rows = await db.queryAll(
+      `SELECT i.*, p.title as project_title
+       FROM ai_insights i
+       JOIN projects p ON p.id = i.project_id
+       WHERE i.workspace_id = ?
+       ORDER BY i.created_at DESC
+       LIMIT 50`,
+      wsId
+    );
 
-    const projectSummaries = db
-      .prepare(
-        `SELECT p.id, p.title, p.status,
-                (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses,
-                (SELECT COUNT(*) FROM themes t WHERE t.project_id = p.id AND t.is_excluded = 0) as themes,
-                (SELECT COUNT(*) FROM ai_insights i WHERE i.project_id = p.id) as insights
-         FROM projects p
-         WHERE p.workspace_id = ?
-         ORDER BY p.updated_at DESC`
-      )
-      .all(wsId) as Array<Record<string, unknown>>;
+    const projectSummaries = await db.queryAll(
+      `SELECT p.id, p.title, p.status,
+              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses,
+              (SELECT COUNT(*) FROM themes t WHERE t.project_id = p.id AND t.is_excluded = 0) as themes,
+              (SELECT COUNT(*) FROM ai_insights i WHERE i.project_id = p.id) as insights
+       FROM projects p
+       WHERE p.workspace_id = ?
+       ORDER BY p.updated_at DESC`,
+      wsId
+    );
 
     return NextResponse.json({
       projectSummaries,
@@ -120,27 +123,25 @@ export async function GET(req: Request) {
   }
 
   if (view === "team") {
-    const members = db
-      .prepare(
-        `SELECT wm.*, u.name as user_name, u.email as user_email
-         FROM workspace_members wm
-         JOIN users u ON u.id = wm.user_id
-         WHERE wm.workspace_id = ?
-         ORDER BY wm.created_at ASC`
-      )
-      .all(wsId) as Array<Record<string, unknown>>;
+    const members = await db.queryAll(
+      `SELECT wm.*, u.name as user_name, u.email as user_email
+       FROM workspace_members wm
+       JOIN users u ON u.id = wm.user_id
+       WHERE wm.workspace_id = ?
+       ORDER BY wm.created_at ASC`,
+      wsId
+    );
 
     const auditLogs = (
-      db
-        .prepare(
-          `SELECT a.*, u.name as user_name
-           FROM audit_logs a
-           LEFT JOIN users u ON u.id = a.user_id
-           WHERE a.workspace_id = ?
-           ORDER BY a.created_at DESC
-           LIMIT 30`
-        )
-        .all(wsId) as Array<Record<string, unknown>>
+      await db.queryAll(
+        `SELECT a.*, u.name as user_name
+         FROM audit_logs a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.workspace_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 30`,
+        wsId
+      )
     ).map((a) => ({
       id: String(a.id),
       action: String(a.action),
@@ -157,7 +158,8 @@ export async function GET(req: Request) {
   }
 
   if (view === "integrations") {
-    const ai = getAiConfig();
+    const ai = await getAiConfig();
+    const cfEnv = await getCloudflareEnv();
     return NextResponse.json({
       ai: {
         configured: ai.configured,
@@ -167,7 +169,14 @@ export async function GET(req: Request) {
       },
       supabase: {
         configured: isSupabaseConfigured(),
-        localFallback: "SQLite (data/ccr-forms.db)",
+        localFallback:
+          db.driver === "d1"
+            ? "Cloudflare D1 (ccr-forms-db)"
+            : "Local SQLite (data/ccr-forms.db)",
+      },
+      cloudflare: {
+        d1Active: db.driver === "d1",
+        r2Active: Boolean(cfEnv?.UPLOADS),
       },
       recentUsage: getRecentAiUsage(),
     });
@@ -204,30 +213,37 @@ export async function POST(req: Request) {
     );
   }
 
-  const db = getDb();
+  const db = await getDb();
   const d = parsed.data;
   const ts = nowIso();
 
   if (d.action === "invite_member") {
     const email = d.email.trim().toLowerCase();
-    let user = db
-      .prepare("SELECT id FROM users WHERE email = ?")
-      .get(email) as { id: string } | undefined;
+    let user = await db.queryOne<{ id: string }>(
+      "SELECT id FROM users WHERE email = ?",
+      email
+    );
 
     if (!user) {
       const uid = newId();
-      db.prepare(
+      await db.execute(
         `INSERT INTO users (id, email, password_hash, name, onboarding_completed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?)`
-      ).run(uid, email, bcrypt.hashSync("changeme123", 10), d.name.trim(), ts, ts);
+         VALUES (?, ?, ?, ?, 1, ?, ?)`,
+        uid,
+        email,
+        bcrypt.hashSync("changeme123", 8),
+        d.name.trim(),
+        ts,
+        ts
+      );
       user = { id: uid };
     }
 
-    const existingMember = db
-      .prepare(
-        "SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?"
-      )
-      .get(session.workspace.id, user.id);
+    const existingMember = await db.queryOne(
+      "SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+      session.workspace.id,
+      user.id
+    );
 
     if (existingMember) {
       return NextResponse.json(
@@ -236,12 +252,17 @@ export async function POST(req: Request) {
       );
     }
 
-    db.prepare(
+    await db.execute(
       `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(newId(), session.workspace.id, user.id, d.role, ts);
+       VALUES (?, ?, ?, ?, ?)`,
+      newId(),
+      session.workspace.id,
+      user.id,
+      d.role,
+      ts
+    );
 
-    logAudit({
+    await logAudit({
       workspaceId: session.workspace.id,
       userId: session.user.id,
       action: "team.member_added",
@@ -254,11 +275,13 @@ export async function POST(req: Request) {
   }
 
   if (d.action === "delete_respondent") {
-    db.prepare(
-      "DELETE FROM respondents WHERE id = ? AND workspace_id = ?"
-    ).run(d.respondentId, session.workspace.id);
+    await db.execute(
+      "DELETE FROM respondents WHERE id = ? AND workspace_id = ?",
+      d.respondentId,
+      session.workspace.id
+    );
 
-    logAudit({
+    await logAudit({
       workspaceId: session.workspace.id,
       userId: session.user.id,
       action: "respondent.deleted",

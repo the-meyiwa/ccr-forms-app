@@ -16,6 +16,10 @@ interface IntegrationsData {
     configured: boolean;
     localFallback: string;
   };
+  cloudflare?: {
+    d1Active: boolean;
+    r2Active: boolean;
+  };
   recentUsage: Array<{
     service: string;
     model: string;
@@ -86,12 +90,18 @@ export default function IntegrationsPage() {
             <div className="flex items-center gap-2 text-[14px] font-semibold">
               <Database className="h-4 w-4" /> Relational Database
             </div>
-            <Badge variant={data.supabase.configured ? "green" : "blue"}>
-              {data.supabase.configured ? "Supabase Configured" : "Local SQLite Active"}
+            <Badge variant={data.cloudflare?.d1Active ? "green" : data.supabase.configured ? "green" : "blue"}>
+              {data.cloudflare?.d1Active
+                ? "Cloudflare D1 Active"
+                : data.supabase.configured
+                ? "Supabase Configured"
+                : "Local SQLite Active"}
             </Badge>
           </div>
           <p className="text-[12px] text-[var(--text-secondary)]">
-            Full 26-table normalized PostgreSQL migration with Row Level Security is ready in <code className="font-mono">supabase/migrations/001_initial_schema.sql</code>. In local prototype mode, persistent SQLite runs automatically at <code className="font-mono">{data.supabase.localFallback}</code>.
+            Active database: <code className="font-mono">{data.supabase.localFallback}</code>
+            {data.cloudflare?.r2Active ? " · File storage: Cloudflare R2 (ccr-forms-uploads)" : " · File storage: local data/uploads/"}.
+            D1 migrations live in <code className="font-mono">migrations/0001_initial_schema.sql</code> and Supabase PostgreSQL RLS migrations in <code className="font-mono">supabase/migrations/001_initial_schema.sql</code>.
           </p>
         </section>
       </div>

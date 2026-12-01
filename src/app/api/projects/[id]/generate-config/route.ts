@@ -12,7 +12,7 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }

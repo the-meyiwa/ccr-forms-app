@@ -1,4 +1,4 @@
-import { getDb, newId, nowIso, logAudit } from "./sqlite";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "./sqlite";
 import { ensureSeeded } from "./seed";
 import { safeJsonParse, slugify } from "@/lib/utils";
 import type {
@@ -51,50 +51,55 @@ export function mapProjectRow(row: Record<string, unknown>): Project {
   };
 }
 
-export function generateUniqueSlug(title: string): string {
-  const db = getDb();
+export async function generateUniqueSlug(title: string): Promise<string> {
+  const db = await getDb();
   const base = slugify(title) || "research-project";
   let candidate = base;
   let suffix = 1;
-  while (db.prepare("SELECT id FROM projects WHERE slug = ?").get(candidate)) {
+  while (await db.queryOne("SELECT id FROM projects WHERE slug = ?", candidate)) {
     suffix += 1;
     candidate = `${base}-${suffix}`;
   }
   return candidate;
 }
 
-export function getFullProject(
+export async function getFullProject(
   projectId: string,
   workspaceId?: string
-): FullProjectData | null {
-  ensureSeeded();
-  const db = getDb();
+): Promise<FullProjectData | null> {
+  await ensureSeeded();
+  const db = await getDb();
 
   const pRow = workspaceId
-    ? (db
-        .prepare("SELECT * FROM projects WHERE id = ? AND workspace_id = ?")
-        .get(projectId, workspaceId) as Record<string, unknown> | undefined)
-    : (db
-        .prepare("SELECT * FROM projects WHERE id = ?")
-        .get(projectId) as Record<string, unknown> | undefined);
+    ? await db.queryOne(
+        "SELECT * FROM projects WHERE id = ? AND workspace_id = ?",
+        projectId,
+        workspaceId
+      )
+    : await db.queryOne("SELECT * FROM projects WHERE id = ?", projectId);
 
   if (!pRow) return null;
 
   const project = mapProjectRow(pRow);
 
-  let sRow = db
-    .prepare("SELECT * FROM project_settings WHERE project_id = ?")
-    .get(projectId) as Record<string, unknown> | undefined;
+  let sRow = await db.queryOne(
+    "SELECT * FROM project_settings WHERE project_id = ?",
+    projectId
+  );
 
   if (!sRow) {
     const sId = newId();
     const ts = nowIso();
-    db.prepare(
-      `INSERT INTO project_settings (id, project_id, updated_at) VALUES (?, ?, ?)`
-    ).run(sId, projectId, ts);
-    sRow = db
-      .prepare("SELECT * FROM project_settings WHERE project_id = ?")
-      .get(projectId) as Record<string, unknown>;
+    await db.execute(
+      `INSERT INTO project_settings (id, project_id, updated_at) VALUES (?, ?, ?)`,
+      sId,
+      projectId,
+      ts
+    );
+    sRow = (await db.queryOne(
+      "SELECT * FROM project_settings WHERE project_id = ?",
+      projectId
+    ))!;
   }
 
   const settings: ProjectSettings = {
@@ -121,11 +126,10 @@ export function getFullProject(
   };
 
   const objectives = (
-    db
-      .prepare(
-        "SELECT * FROM research_objectives WHERE project_id = ? ORDER BY order_index ASC, created_at ASC"
-      )
-      .all(projectId) as Array<Record<string, unknown>>
+    await db.queryAll(
+      "SELECT * FROM research_objectives WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
+      projectId
+    )
   ).map((o) => ({
     id: String(o.id),
     project_id: String(o.project_id),
@@ -136,11 +140,10 @@ export function getFullProject(
   }));
 
   const dimensions = (
-    db
-      .prepare(
-        "SELECT * FROM research_dimensions WHERE project_id = ? ORDER BY order_index ASC, created_at ASC"
-      )
-      .all(projectId) as Array<Record<string, unknown>>
+    await db.queryAll(
+      "SELECT * FROM research_dimensions WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
+      projectId
+    )
   ).map((d) => ({
     id: String(d.id),
     project_id: String(d.project_id),
@@ -155,23 +158,29 @@ export function getFullProject(
     created_at: String(d.created_at),
   }));
 
-  let formRow = db
-    .prepare("SELECT * FROM forms WHERE project_id = ?")
-    .get(projectId) as Record<string, unknown> | undefined;
+  let formRow = await db.queryOne(
+    "SELECT * FROM forms WHERE project_id = ?",
+    projectId
+  );
 
   if (!formRow) {
     const fId = newId();
     const secId = newId();
     const ts = nowIso();
-    db.prepare(
-      `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 1, ?)`
-    ).run(fId, projectId, project.title, project.description, ts);
-    db.prepare(
-      `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, 'Section 1', '', 0, 0)`
-    ).run(secId, fId);
-    formRow = db
-      .prepare("SELECT * FROM forms WHERE project_id = ?")
-      .get(projectId) as Record<string, unknown>;
+    await db.batch([
+      {
+        sql: `INSERT INTO forms (id, project_id, title, description, version, updated_at) VALUES (?, ?, ?, ?, 1, ?)`,
+        params: [fId, projectId, project.title, project.description, ts],
+      },
+      {
+        sql: `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break) VALUES (?, ?, 'Section 1', '', 0, 0)`,
+        params: [secId, fId],
+      },
+    ]);
+    formRow = (await db.queryOne(
+      "SELECT * FROM forms WHERE project_id = ?",
+      projectId
+    ))!;
   }
 
   const form: FormRecord = {
@@ -184,9 +193,10 @@ export function getFullProject(
   };
 
   const sections: FormSection[] = (
-    db
-      .prepare("SELECT * FROM form_sections WHERE form_id = ? ORDER BY order_index ASC")
-      .all(form.id) as Array<Record<string, unknown>>
+    await db.queryAll(
+      "SELECT * FROM form_sections WHERE form_id = ? ORDER BY order_index ASC",
+      form.id
+    )
   ).map((s) => ({
     id: String(s.id),
     form_id: String(s.form_id),
@@ -196,18 +206,18 @@ export function getFullProject(
     has_page_break: Boolean(s.has_page_break),
   }));
 
-  const qRows = db
-    .prepare("SELECT * FROM questions WHERE form_id = ? ORDER BY order_index ASC")
-    .all(form.id) as Array<Record<string, unknown>>;
+  const qRows = await db.queryAll(
+    "SELECT * FROM questions WHERE form_id = ? ORDER BY order_index ASC",
+    form.id
+  );
 
-  const optRows = db
-    .prepare(
-      `SELECT qo.* FROM question_options qo
-       JOIN questions q ON q.id = qo.question_id
-       WHERE q.form_id = ?
-       ORDER BY qo.order_index ASC`
-    )
-    .all(form.id) as Array<Record<string, unknown>>;
+  const optRows = await db.queryAll(
+    `SELECT qo.* FROM question_options qo
+     JOIN questions q ON q.id = qo.question_id
+     WHERE q.form_id = ?
+     ORDER BY qo.order_index ASC`,
+    form.id
+  );
 
   const optsByQ = new Map<string, QuestionOption[]>();
   for (const o of optRows) {
@@ -242,9 +252,7 @@ export function getFullProject(
   }));
 
   const conditionalRules: ConditionalRule[] = (
-    db
-      .prepare("SELECT * FROM conditional_rules WHERE form_id = ?")
-      .all(form.id) as Array<Record<string, unknown>>
+    await db.queryAll("SELECT * FROM conditional_rules WHERE form_id = ?", form.id)
   ).map((r) => ({
     id: String(r.id),
     form_id: String(r.form_id),
@@ -267,17 +275,20 @@ export function getFullProject(
   };
 }
 
-export function getFullProjectBySlug(slug: string): FullProjectData | null {
-  ensureSeeded();
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id FROM projects WHERE slug = ?")
-    .get(slug) as { id: string } | undefined;
+export async function getFullProjectBySlug(
+  slug: string
+): Promise<FullProjectData | null> {
+  await ensureSeeded();
+  const db = await getDb();
+  const row = await db.queryOne<{ id: string }>(
+    "SELECT id FROM projects WHERE slug = ?",
+    slug
+  );
   if (!row) return null;
   return getFullProject(row.id);
 }
 
-export function createProjectRecord(params: {
+export async function createProjectRecord(params: {
   workspaceId: string;
   userId: string;
   title: string;
@@ -308,25 +319,27 @@ export function createProjectRecord(params: {
       validation?: Record<string, unknown>;
     }>;
   }>;
-}): FullProjectData {
-  ensureSeeded();
-  const db = getDb();
+}): Promise<FullProjectData> {
+  await ensureSeeded();
+  const db = await getDb();
   const ts = nowIso();
   const projectId = newId();
   const formId = newId();
-  const slug = generateUniqueSlug(params.title);
+  const slug = await generateUniqueSlug(params.title);
 
   const mode = params.collectionMode ?? "form_only";
   const defaultIface =
     params.defaultInterface ??
     (mode === "conversational_only" ? "conversational" : "form");
 
-  db.prepare(
+  const stmts: Array<{ sql: string; params: SqlParam[] }> = [];
+  const push = (sql: string, ...p: SqlParam[]) => stmts.push({ sql, params: p });
+
+  push(
     `INSERT INTO projects (
       id, workspace_id, created_by, title, description, slug, folder_name, status,
       collection_mode, default_interface, is_demo, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, 0, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, 0, ?, ?)`,
     projectId,
     params.workspaceId,
     params.userId,
@@ -340,11 +353,10 @@ export function createProjectRecord(params: {
     ts
   );
 
-  db.prepare(
+  push(
     `INSERT INTO project_settings (
       id, project_id, target_respondent_group, conversation_tone, updated_at
-    ) VALUES (?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?)`,
     newId(),
     projectId,
     params.targetRespondentGroup ?? "",
@@ -353,17 +365,22 @@ export function createProjectRecord(params: {
   );
 
   (params.objectives ?? []).forEach((obj, idx) => {
-    db.prepare(
+    push(
       `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(newId(), projectId, obj.title, obj.description ?? "", idx, ts);
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      newId(),
+      projectId,
+      obj.title,
+      obj.description ?? "",
+      idx,
+      ts
+    );
   });
 
   (params.dimensions ?? []).forEach((dim, idx) => {
-    db.prepare(
+    push(
       `INSERT INTO research_dimensions (id, project_id, name, description, priority, exploration_prompts_json, order_index, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       newId(),
       projectId,
       dim.name,
@@ -375,10 +392,15 @@ export function createProjectRecord(params: {
     );
   });
 
-  db.prepare(
+  push(
     `INSERT INTO forms (id, project_id, title, description, version, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?)`
-  ).run(formId, projectId, params.title, params.description ?? "", ts);
+     VALUES (?, ?, ?, ?, 1, ?)`,
+    formId,
+    projectId,
+    params.title,
+    params.description ?? "",
+    ts
+  );
 
   const inputSections =
     params.sections && params.sections.length > 0
@@ -401,10 +423,9 @@ export function createProjectRecord(params: {
 
   inputSections.forEach((sec, sIdx) => {
     const sectionId = newId();
-    db.prepare(
+    push(
       `INSERT INTO form_sections (id, form_id, title, description, order_index, has_page_break)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?)`,
       sectionId,
       formId,
       sec.title,
@@ -415,10 +436,9 @@ export function createProjectRecord(params: {
 
     (sec.questions ?? []).forEach((q, qIdx) => {
       const qId = newId();
-      db.prepare(
+      push(
         `INSERT INTO questions (id, form_id, section_id, type, title, description, placeholder, required, order_index, validation_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         qId,
         formId,
         sectionId,
@@ -432,15 +452,22 @@ export function createProjectRecord(params: {
       );
 
       (q.options ?? []).forEach((opt, oIdx) => {
-        db.prepare(
+        push(
           `INSERT INTO question_options (id, question_id, label, value, order_index)
-           VALUES (?, ?, ?, ?, ?)`
-        ).run(newId(), qId, opt, opt, oIdx);
+           VALUES (?, ?, ?, ?, ?)`,
+          newId(),
+          qId,
+          opt,
+          opt,
+          oIdx
+        );
       });
     });
   });
 
-  logAudit({
+  await db.batch(stmts);
+
+  await logAudit({
     workspaceId: params.workspaceId,
     userId: params.userId,
     action: "project.created",
@@ -449,5 +476,5 @@ export function createProjectRecord(params: {
     metadata: { title: params.title, mode },
   });
 
-  return getFullProject(projectId, params.workspaceId)!;
+  return (await getFullProject(projectId, params.workspaceId))!;
 }

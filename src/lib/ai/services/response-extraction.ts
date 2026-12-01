@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getDb, newId, nowIso } from "@/lib/db/sqlite";
+import { getDb, newId, nowIso, type SqlParam } from "@/lib/db/sqlite";
 import { callStructuredAi, recordAiUsage } from "../provider";
 
 const extractionSchema = z.object({
@@ -38,21 +38,15 @@ function inferCategoryFromText(text: string): string {
   return "General Observation";
 }
 
-/**
- * Extracts structured analytical records from an immutable submission.
- * NEVER modifies submission_answers or conversation_messages.
- * Failures mark processing_status='failed' without losing respondent data.
- */
 export async function extractFindingsForSubmission(
   submissionId: string
 ): Promise<{ ok: boolean; findingsCount: number; simulated: boolean }> {
-  const db = getDb();
-  const sub = db
-    .prepare("SELECT * FROM submissions WHERE id = ?")
-    .get(submissionId) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const sub = await db.queryOne("SELECT * FROM submissions WHERE id = ?", submissionId);
   if (!sub) return { ok: false, findingsCount: 0, simulated: true };
 
-  db.prepare("UPDATE submissions SET processing_status = 'processing' WHERE id = ?").run(
+  await db.execute(
+    "UPDATE submissions SET processing_status = 'processing' WHERE id = ?",
     submissionId
   );
 
@@ -69,14 +63,13 @@ export async function extractFindingsForSubmission(
     }> = [];
 
     if (mode === "form") {
-      const answers = db
-        .prepare(
-          `SELECT sa.id, sa.raw_value, q.title as q_title
-           FROM submission_answers sa
-           JOIN questions q ON q.id = sa.question_id
-           WHERE sa.submission_id = ?`
-        )
-        .all(submissionId) as Array<Record<string, unknown>>;
+      const answers = await db.queryAll(
+        `SELECT sa.id, sa.raw_value, q.title as q_title
+         FROM submission_answers sa
+         JOIN questions q ON q.id = sa.question_id
+         WHERE sa.submission_id = ?`,
+        submissionId
+      );
 
       for (const a of answers) {
         const raw = String(a.raw_value ?? "").trim();
@@ -89,15 +82,13 @@ export async function extractFindingsForSubmission(
         });
       }
     } else {
-      const msgs = db
-        .prepare(
-          `SELECT id, content FROM conversation_messages
-           WHERE (submission_id = ? OR session_id = ?) AND role = 'respondent'
-           ORDER BY created_at ASC`
-        )
-        .all(submissionId, sub.session_id ? String(sub.session_id) : "") as Array<
-        Record<string, unknown>
-      >;
+      const msgs = await db.queryAll(
+        `SELECT id, content FROM conversation_messages
+         WHERE (submission_id = ? OR session_id = ?) AND role = 'respondent'
+         ORDER BY created_at ASC`,
+        submissionId,
+        sub.session_id ? String(sub.session_id) : ""
+      );
       for (const m of msgs) {
         const txt = String(m.content ?? "").trim();
         if (!txt) continue;
@@ -111,9 +102,10 @@ export async function extractFindingsForSubmission(
     }
 
     if (sourceItems.length === 0) {
-      db.prepare(
-        `UPDATE submissions SET processing_status = 'processed', summary = 'Minimal submission with no extractable text.' WHERE id = ?`
-      ).run(submissionId);
+      await db.execute(
+        `UPDATE submissions SET processing_status = 'processed', summary = 'Minimal submission with no extractable text.' WHERE id = ?`,
+        submissionId
+      );
       return { ok: true, findingsCount: 0, simulated: true };
     }
 
@@ -177,13 +169,12 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
     }
 
     const ts = nowIso();
-    db.prepare("DELETE FROM extracted_findings WHERE submission_id = ?").run(submissionId);
-    const ins = db.prepare(
-      `INSERT INTO extracted_findings (
-        id, submission_id, project_id, workspace_id, finding_type, content,
-        normalized_category, evidence_quote, source_type, source_ref_id, confidence, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
+    const stmts: Array<{ sql: string; params: SqlParam[] }> = [
+      {
+        sql: "DELETE FROM extracted_findings WHERE submission_id = ?",
+        params: [submissionId],
+      },
+    ];
 
     const primarySource = sourceItems[0];
     for (const f of extracted.findings) {
@@ -191,32 +182,41 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
         sourceItems.find((s) =>
           s.text.toLowerCase().includes(f.evidence_quote.slice(0, 25).toLowerCase())
         ) ?? primarySource;
-      ins.run(
-        newId(),
-        submissionId,
-        projectId,
-        workspaceId,
-        f.finding_type,
-        f.content,
-        f.normalized_category,
-        f.evidence_quote,
-        matchedSource.sourceType,
-        matchedSource.refId,
-        f.confidence,
-        ts
-      );
+      stmts.push({
+        sql: `INSERT INTO extracted_findings (
+          id, submission_id, project_id, workspace_id, finding_type, content,
+          normalized_category, evidence_quote, source_type, source_ref_id, confidence, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          newId(),
+          submissionId,
+          projectId,
+          workspaceId,
+          f.finding_type,
+          f.content,
+          f.normalized_category,
+          f.evidence_quote,
+          matchedSource.sourceType,
+          matchedSource.refId,
+          f.confidence,
+          ts,
+        ],
+      });
     }
 
-    db.prepare(
-      `UPDATE submissions
-       SET processing_status = 'processed', summary = ?, categories_json = ?
-       WHERE id = ?`
-    ).run(extracted.summary, JSON.stringify(extracted.categories), submissionId);
+    stmts.push({
+      sql: `UPDATE submissions
+            SET processing_status = 'processed', summary = ?, categories_json = ?
+            WHERE id = ?`,
+      params: [extracted.summary, JSON.stringify(extracted.categories), submissionId],
+    });
 
+    await db.batch(stmts);
     return { ok: true, findingsCount: extracted.findings.length, simulated };
   } catch (err) {
     console.warn("[ResponseExtractionService] Failed:", err);
-    db.prepare("UPDATE submissions SET processing_status = 'failed' WHERE id = ?").run(
+    await db.execute(
+      "UPDATE submissions SET processing_status = 'failed' WHERE id = ?",
       submissionId
     );
     return { ok: false, findingsCount: 0, simulated: true };

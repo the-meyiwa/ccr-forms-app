@@ -13,62 +13,58 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  const db = getDb();
+  const db = await getDb();
   const url = new URL(req.url);
   const submissionId = url.searchParams.get("submissionId");
   const format = url.searchParams.get("format");
 
-  // Single submission detail inspection
   if (submissionId) {
-    const sub = db
-      .prepare(
-        `SELECT s.*, r.anonymous_code, r.display_name, r.email, r.is_anonymous, r.consent_given, r.consent_timestamp
-         FROM submissions s
-         JOIN respondents r ON r.id = s.respondent_id
-         WHERE s.id = ? AND s.project_id = ? AND s.workspace_id = ?`
-      )
-      .get(submissionId, id, session.workspace.id) as Record<string, unknown> | undefined;
+    const sub = await db.queryOne(
+      `SELECT s.*, r.anonymous_code, r.display_name, r.email, r.is_anonymous, r.consent_given, r.consent_timestamp
+       FROM submissions s
+       JOIN respondents r ON r.id = s.respondent_id
+       WHERE s.id = ? AND s.project_id = ? AND s.workspace_id = ?`,
+      submissionId,
+      id,
+      session.workspace.id
+    );
 
     if (!sub) {
       return NextResponse.json({ error: "Submission not found" }, { status: 404 });
     }
 
-    const answers = db
-      .prepare(
-        `SELECT sa.*, q.title as question_title, q.type as question_type
-         FROM submission_answers sa
-         JOIN questions q ON q.id = sa.question_id
-         WHERE sa.submission_id = ?
-         ORDER BY q.order_index ASC`
-      )
-      .all(submissionId) as Array<Record<string, unknown>>;
+    const answers = await db.queryAll(
+      `SELECT sa.*, q.title as question_title, q.type as question_type
+       FROM submission_answers sa
+       JOIN questions q ON q.id = sa.question_id
+       WHERE sa.submission_id = ?
+       ORDER BY q.order_index ASC`,
+      submissionId
+    );
 
     const messages = sub.session_id
-      ? (db
-          .prepare(
-            `SELECT * FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC`
-          )
-          .all(String(sub.session_id)) as Array<Record<string, unknown>>)
+      ? await db.queryAll(
+          `SELECT * FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC`,
+          String(sub.session_id)
+        )
       : [];
 
     const sessionContext = sub.session_id
-      ? (db
-          .prepare(
-            `SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC`
-          )
-          .all(String(sub.session_id)) as Array<Record<string, unknown>>)
+      ? await db.queryAll(
+          `SELECT * FROM session_context WHERE session_id = ? ORDER BY created_at ASC`,
+          String(sub.session_id)
+        )
       : [];
 
-    const findings = db
-      .prepare(
-        `SELECT * FROM extracted_findings WHERE submission_id = ? ORDER BY created_at ASC`
-      )
-      .all(submissionId) as Array<Record<string, unknown>>;
+    const findings = await db.queryAll(
+      `SELECT * FROM extracted_findings WHERE submission_id = ? ORDER BY created_at ASC`,
+      submissionId
+    );
 
     return NextResponse.json({
       submission: {
@@ -83,7 +79,11 @@ export async function GET(
         is_demo: Boolean(sub.is_demo),
         submitted_at: String(sub.submitted_at),
         respondent_code: String(sub.anonymous_code),
-        respondent_name: sub.is_anonymous ? null : (sub.display_name ? String(sub.display_name) : null),
+        respondent_name: sub.is_anonymous
+          ? null
+          : sub.display_name
+          ? String(sub.display_name)
+          : null,
         consent_given: Boolean(sub.consent_given),
       },
       answers: answers.map((a) => ({
@@ -121,18 +121,16 @@ export async function GET(
     });
   }
 
-  // List all submissions
-  const rows = db
-    .prepare(
-      `SELECT s.*, r.anonymous_code, r.display_name, r.is_anonymous
-       FROM submissions s
-       JOIN respondents r ON r.id = s.respondent_id
-       WHERE s.project_id = ? AND s.workspace_id = ?
-       ORDER BY s.submitted_at DESC`
-    )
-    .all(id, session.workspace.id) as Array<Record<string, unknown>>;
+  const rows = await db.queryAll(
+    `SELECT s.*, r.anonymous_code, r.display_name, r.is_anonymous
+     FROM submissions s
+     JOIN respondents r ON r.id = s.respondent_id
+     WHERE s.project_id = ? AND s.workspace_id = ?
+     ORDER BY s.submitted_at DESC`,
+    id,
+    session.workspace.id
+  );
 
-  // CSV Dataset Export
   if (format === "csv") {
     const qCols = full.questions.filter((q) => q.type !== "statement");
     const headers = [
@@ -153,19 +151,21 @@ export async function GET(
 
     for (const r of rows) {
       const subId = String(r.id);
-      const ansRows = db
-        .prepare("SELECT question_id, raw_value FROM submission_answers WHERE submission_id = ?")
-        .all(subId) as Array<{ question_id: string; raw_value: string }>;
+      const ansRows = await db.queryAll<{ question_id: string; raw_value: string }>(
+        "SELECT question_id, raw_value FROM submission_answers WHERE submission_id = ?",
+        subId
+      );
       const ansMap = new Map(ansRows.map((a) => [a.question_id, a.raw_value]));
 
       let transcript = "";
       if (r.session_id) {
-        const msgs = db
-          .prepare(
-            "SELECT role, content FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC"
-          )
-          .all(String(r.session_id)) as Array<{ role: string; content: string }>;
-        transcript = msgs.map((m) => `[${m.role.toUpperCase()}]: ${m.content}`).join(" | ");
+        const msgs = await db.queryAll<{ role: string; content: string }>(
+          "SELECT role, content FROM conversation_messages WHERE session_id = ? ORDER BY created_at ASC",
+          String(r.session_id)
+        );
+        transcript = msgs
+          .map((m) => `[${m.role.toUpperCase()}]: ${m.content}`)
+          .join(" | ");
       }
 
       const rowCells = [
@@ -206,7 +206,11 @@ export async function GET(
       is_demo: Boolean(r.is_demo),
       submitted_at: String(r.submitted_at),
       respondent_code: String(r.anonymous_code),
-      respondent_name: r.is_anonymous ? null : (r.display_name ? String(r.display_name) : null),
+      respondent_name: r.is_anonymous
+        ? null
+        : r.display_name
+        ? String(r.display_name)
+        : null,
     })),
   });
 }

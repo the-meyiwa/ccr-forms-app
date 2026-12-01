@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthSession, signInUser, signUpUser, clearSession, signInDemoUser } from "@/lib/auth";
+import {
+  getAuthSession,
+  signInUser,
+  signUpUser,
+  clearSession,
+  signInDemoUser,
+} from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
 import { ensureSeeded } from "@/lib/db/seed";
 import bcrypt from "bcryptjs";
@@ -104,17 +110,25 @@ export async function POST(req: Request) {
       if (!session) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
-      const db = getDb();
+      const db = await getDb();
       const ts = nowIso();
-      db.prepare(
-        `UPDATE users SET name = ?, intended_use = ?, onboarding_completed = 1, updated_at = ? WHERE id = ?`
-      ).run(data.name.trim(), data.intendedUse?.trim() ?? null, ts, session.user.id);
+      await db.batch([
+        {
+          sql: `UPDATE users SET name = ?, intended_use = ?, onboarding_completed = 1, updated_at = ? WHERE id = ?`,
+          params: [
+            data.name.trim(),
+            data.intendedUse?.trim() ?? null,
+            ts,
+            session.user.id,
+          ],
+        },
+        {
+          sql: `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`,
+          params: [data.workspaceName.trim(), ts, session.workspace.id],
+        },
+      ]);
 
-      db.prepare(
-        `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`
-      ).run(data.workspaceName.trim(), ts, session.workspace.id);
-
-      logAudit({
+      await logAudit({
         workspaceId: session.workspace.id,
         userId: session.user.id,
         action: "onboarding.completed",
@@ -127,27 +141,32 @@ export async function POST(req: Request) {
     }
 
     if (data.action === "request_reset") {
-      ensureSeeded();
-      const db = getDb();
-      const user = db
-        .prepare("SELECT id FROM users WHERE email = ?")
-        .get(data.email.trim().toLowerCase()) as { id: string } | undefined;
+      await ensureSeeded();
+      const db = await getDb();
+      const user = await db.queryOne<{ id: string }>(
+        "SELECT id FROM users WHERE email = ?",
+        data.email.trim().toLowerCase()
+      );
 
       if (!user) {
-        // Avoid user enumeration in production; return friendly message
         return NextResponse.json({
           ok: true,
-          message: "If an account exists for that email, a reset token has been generated.",
+          message:
+            "If an account exists for that email, a reset token has been generated.",
         });
       }
 
       const token = `CCR-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
       const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
-      db.prepare(
-        `INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`
-      ).run(newId(), user.id, token, expiresAt, nowIso());
+      await db.execute(
+        `INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+        newId(),
+        user.id,
+        token,
+        expiresAt,
+        nowIso()
+      );
 
-      // In local prototype mode without SMTP configured, return the dev reset token cleanly
       return NextResponse.json({
         ok: true,
         message: "Password reset code generated (prototype local delivery).",
@@ -156,13 +175,12 @@ export async function POST(req: Request) {
     }
 
     if (data.action === "confirm_reset") {
-      ensureSeeded();
-      const db = getDb();
-      const row = db
-        .prepare(
-          `SELECT * FROM password_resets WHERE token = ? AND used_at IS NULL`
-        )
-        .get(data.token.trim()) as Record<string, unknown> | undefined;
+      await ensureSeeded();
+      const db = await getDb();
+      const row = await db.queryOne(
+        `SELECT * FROM password_resets WHERE token = ? AND used_at IS NULL`,
+        data.token.trim()
+      );
 
       if (!row || new Date(String(row.expires_at)).getTime() < Date.now()) {
         return NextResponse.json(
@@ -171,19 +189,23 @@ export async function POST(req: Request) {
         );
       }
 
-      const hash = bcrypt.hashSync(data.newPassword, 10);
+      const hash = bcrypt.hashSync(data.newPassword, 8);
       const ts = nowIso();
-      db.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(
-        hash,
-        ts,
-        String(row.user_id)
-      );
-      db.prepare("UPDATE password_resets SET used_at = ? WHERE id = ?").run(
-        ts,
-        String(row.id)
-      );
+      await db.batch([
+        {
+          sql: "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+          params: [hash, ts, String(row.user_id)],
+        },
+        {
+          sql: "UPDATE password_resets SET used_at = ? WHERE id = ?",
+          params: [ts, String(row.id)],
+        },
+      ]);
 
-      return NextResponse.json({ ok: true, message: "Password updated. You can now sign in." });
+      return NextResponse.json({
+        ok: true,
+        message: "Password updated. You can now sign in.",
+      });
     }
 
     if (data.action === "update_profile") {
@@ -191,19 +213,24 @@ export async function POST(req: Request) {
       if (!session) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
-      const db = getDb();
+      const db = await getDb();
       const ts = nowIso();
-      db.prepare(
-        `UPDATE users SET name = ?, intended_use = ?, updated_at = ? WHERE id = ?`
-      ).run(data.name.trim(), data.intendedUse?.trim() ?? null, ts, session.user.id);
+      await db.execute(
+        `UPDATE users SET name = ?, intended_use = ?, updated_at = ? WHERE id = ?`,
+        data.name.trim(),
+        data.intendedUse?.trim() ?? null,
+        ts,
+        session.user.id
+      );
       if (data.workspaceName) {
-        db.prepare(`UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`).run(
+        await db.execute(
+          `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`,
           data.workspaceName.trim(),
           ts,
           session.workspace.id
         );
       }
-      logAudit({
+      await logAudit({
         workspaceId: session.workspace.id,
         userId: session.user.id,
         action: "profile.updated",

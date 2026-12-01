@@ -12,24 +12,24 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const includeDemo = url.searchParams.get("includeDemo") !== "false";
   const wsId = session.workspace.id;
-  const db = getDb();
+  const db = await getDb();
 
   const demoFilterP = includeDemo ? "" : " AND p.is_demo = 0";
   const demoFilterS = includeDemo ? "" : " AND s.is_demo = 0";
 
-  const totals = db
-    .prepare(
+  const totals =
+    (await db.queryOne<Record<string, number | null>>(
       `SELECT
         COUNT(*) as total_forms,
         SUM(CASE WHEN p.status = 'published' THEN 1 ELSE 0 END) as active_projects,
         SUM(CASE WHEN p.is_demo = 1 THEN 1 ELSE 0 END) as demo_projects
        FROM projects p
-       WHERE p.workspace_id = ? ${demoFilterP}`
-    )
-    .get(wsId) as Record<string, number | null>;
+       WHERE p.workspace_id = ? ${demoFilterP}`,
+      wsId
+    )) ?? {};
 
-  const subStats = db
-    .prepare(
+  const subStats =
+    (await db.queryOne<Record<string, number | null>>(
       `SELECT
         COUNT(*) as total_responses,
         SUM(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END) as completed_responses,
@@ -37,52 +37,48 @@ export async function GET(req: Request) {
         SUM(CASE WHEN s.collection_mode = 'form' THEN 1 ELSE 0 END) as form_responses,
         SUM(CASE WHEN s.is_demo = 1 THEN 1 ELSE 0 END) as demo_responses
        FROM submissions s
-       WHERE s.workspace_id = ? ${demoFilterS}`
-    )
-    .get(wsId) as Record<string, number | null>;
+       WHERE s.workspace_id = ? ${demoFilterS}`,
+      wsId
+    )) ?? {};
 
   const totalResponses = Number(subStats.total_responses ?? 0);
   const completedResponses = Number(subStats.completed_responses ?? 0);
   const completionRate =
     totalResponses > 0 ? Math.round((completedResponses / totalResponses) * 100) : 0;
 
-  // Response trend over last 14 days
-  const trendRows = db
-    .prepare(
-      `SELECT substr(s.submitted_at, 1, 10) as day,
-              COUNT(*) as count,
-              SUM(CASE WHEN s.collection_mode = 'form' THEN 1 ELSE 0 END) as form_count,
-              SUM(CASE WHEN s.collection_mode = 'conversational' THEN 1 ELSE 0 END) as conv_count
-       FROM submissions s
-       WHERE s.workspace_id = ? ${demoFilterS}
-       GROUP BY substr(s.submitted_at, 1, 10)
-       ORDER BY day ASC
-       LIMIT 30`
-    )
-    .all(wsId) as Array<Record<string, unknown>>;
+  const trendRows = await db.queryAll(
+    `SELECT substr(s.submitted_at, 1, 10) as day,
+            COUNT(*) as count,
+            SUM(CASE WHEN s.collection_mode = 'form' THEN 1 ELSE 0 END) as form_count,
+            SUM(CASE WHEN s.collection_mode = 'conversational' THEN 1 ELSE 0 END) as conv_count
+     FROM submissions s
+     WHERE s.workspace_id = ? ${demoFilterS}
+     GROUP BY substr(s.submitted_at, 1, 10)
+     ORDER BY day ASC
+     LIMIT 30`,
+    wsId
+  );
 
-  const recentProjects = db
-    .prepare(
-      `SELECT p.*,
-              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id ${demoFilterS}) as response_count
-       FROM projects p
-       WHERE p.workspace_id = ? ${demoFilterP}
-       ORDER BY p.updated_at DESC
-       LIMIT 10`
-    )
-    .all(wsId) as Array<Record<string, unknown>>;
+  const recentProjects = await db.queryAll(
+    `SELECT p.*,
+            (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id ${demoFilterS}) as response_count
+     FROM projects p
+     WHERE p.workspace_id = ? ${demoFilterP}
+     ORDER BY p.updated_at DESC
+     LIMIT 10`,
+    wsId
+  );
 
   const recentActivity = (
-    db
-      .prepare(
-        `SELECT a.*, u.name as user_name
-         FROM audit_logs a
-         LEFT JOIN users u ON u.id = a.user_id
-         WHERE a.workspace_id = ?
-         ORDER BY a.created_at DESC
-         LIMIT 12`
-      )
-      .all(wsId) as Array<Record<string, unknown>>
+    await db.queryAll(
+      `SELECT a.*, u.name as user_name
+       FROM audit_logs a
+       LEFT JOIN users u ON u.id = a.user_id
+       WHERE a.workspace_id = ?
+       ORDER BY a.created_at DESC
+       LIMIT 12`,
+      wsId
+    )
   ).map((row) => ({
     id: String(row.id),
     action: String(row.action),

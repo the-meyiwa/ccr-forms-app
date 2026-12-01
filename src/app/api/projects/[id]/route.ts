@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthSession } from "@/lib/auth";
-import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
+import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
 import { createProjectRecord, getFullProject } from "@/lib/db/projects";
 
 export async function GET(
@@ -13,7 +13,7 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const full = getFullProject(id, session.workspace.id);
+  const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -79,7 +79,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const existing = getFullProject(id, session.workspace.id);
+  const existing = await getFullProject(id, session.workspace.id);
   if (!existing) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -95,7 +95,7 @@ export async function PATCH(
     }
 
     const d = parsed.data;
-    const db = getDb();
+    const db = await getDb();
     const ts = nowIso();
 
     const nextStatus = d.status ?? existing.project.status;
@@ -109,130 +109,136 @@ export async function PATCH(
     if (nextMode === "form_only") nextDefault = "form";
     if (nextMode === "conversational_only") nextDefault = "conversational";
 
-    db.prepare(
-      `UPDATE projects
-       SET title = ?, description = ?, folder_name = ?, status = ?,
-           collection_mode = ?, default_interface = ?, cover_image_url = ?,
-           published_at = ?, updated_at = ?
-       WHERE id = ? AND workspace_id = ?`
-    ).run(
-      d.title ?? existing.project.title,
-      d.description ?? existing.project.description,
-      d.folder_name !== undefined ? d.folder_name : existing.project.folder_name,
-      nextStatus,
-      nextMode,
-      nextDefault,
-      d.cover_image_url !== undefined
-        ? d.cover_image_url
-        : existing.project.cover_image_url,
-      publishedAt,
-      ts,
-      id,
-      session.workspace.id
-    );
+    const stmts: Array<{ sql: string; params: SqlParam[] }> = [
+      {
+        sql: `UPDATE projects
+              SET title = ?, description = ?, folder_name = ?, status = ?,
+                  collection_mode = ?, default_interface = ?, cover_image_url = ?,
+                  published_at = ?, updated_at = ?
+              WHERE id = ? AND workspace_id = ?`,
+        params: [
+          d.title ?? existing.project.title,
+          d.description ?? existing.project.description,
+          d.folder_name !== undefined ? d.folder_name : existing.project.folder_name,
+          nextStatus,
+          nextMode,
+          nextDefault,
+          d.cover_image_url !== undefined
+            ? d.cover_image_url
+            : existing.project.cover_image_url,
+          publishedAt,
+          ts,
+          id,
+          session.workspace.id,
+        ],
+      },
+    ];
 
     if (d.settings) {
       const s = { ...existing.settings, ...d.settings };
-      db.prepare(
-        `UPDATE project_settings
-         SET confirmation_message = ?, consent_required = ?, consent_text = ?,
-             ai_disclosure_text = ?, allow_anonymous = ?, require_auth = ?,
-             access_code = ?, deadline = ?, response_limit = ?, retention_days = ?,
-             target_respondent_group = ?, conversation_tone = ?, max_turns = ?,
-             completion_criteria = ?, updated_at = ?
-         WHERE project_id = ?`
-      ).run(
-        s.confirmation_message,
-        s.consent_required ? 1 : 0,
-        s.consent_text,
-        s.ai_disclosure_text,
-        s.allow_anonymous ? 1 : 0,
-        s.require_auth ? 1 : 0,
-        s.access_code || null,
-        s.deadline || null,
-        s.response_limit ?? null,
-        s.retention_days,
-        s.target_respondent_group,
-        s.conversation_tone,
-        s.max_turns,
-        s.completion_criteria,
-        ts,
-        id
-      );
+      stmts.push({
+        sql: `UPDATE project_settings
+              SET confirmation_message = ?, consent_required = ?, consent_text = ?,
+                  ai_disclosure_text = ?, allow_anonymous = ?, require_auth = ?,
+                  access_code = ?, deadline = ?, response_limit = ?, retention_days = ?,
+                  target_respondent_group = ?, conversation_tone = ?, max_turns = ?,
+                  completion_criteria = ?, updated_at = ?
+              WHERE project_id = ?`,
+        params: [
+          s.confirmation_message,
+          s.consent_required ? 1 : 0,
+          s.consent_text,
+          s.ai_disclosure_text,
+          s.allow_anonymous ? 1 : 0,
+          s.require_auth ? 1 : 0,
+          s.access_code || null,
+          s.deadline || null,
+          s.response_limit ?? null,
+          s.retention_days,
+          s.target_respondent_group,
+          s.conversation_tone,
+          s.max_turns,
+          s.completion_criteria,
+          ts,
+          id,
+        ],
+      });
     }
 
     if (d.objectives) {
-      db.prepare("DELETE FROM research_objectives WHERE project_id = ?").run(id);
+      stmts.push({
+        sql: "DELETE FROM research_objectives WHERE project_id = ?",
+        params: [id],
+      });
       d.objectives.forEach((obj, idx) => {
-        db.prepare(
-          `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        ).run(obj.id || newId(), id, obj.title, obj.description ?? "", idx, ts);
+        stmts.push({
+          sql: `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          params: [obj.id || newId(), id, obj.title, obj.description ?? "", idx, ts],
+        });
       });
     }
 
     if (d.dimensions) {
-      // Preserve IDs where provided so question/message links remain intact
       const incomingIds = new Set(d.dimensions.map((x) => x.id).filter(Boolean));
       for (const oldDim of existing.dimensions) {
         if (!incomingIds.has(oldDim.id)) {
-          db.prepare("DELETE FROM research_dimensions WHERE id = ?").run(oldDim.id);
+          stmts.push({
+            sql: "DELETE FROM research_dimensions WHERE id = ?",
+            params: [oldDim.id],
+          });
         }
       }
       d.dimensions.forEach((dim, idx) => {
         const exists = dim.id && existing.dimensions.some((x) => x.id === dim.id);
         if (exists && dim.id) {
-          db.prepare(
-            `UPDATE research_dimensions
-             SET name = ?, description = ?, priority = ?, exploration_prompts_json = ?, order_index = ?
-             WHERE id = ?`
-          ).run(
-            dim.name,
-            dim.description ?? "",
-            dim.priority ?? "required",
-            JSON.stringify(dim.exploration_prompts ?? []),
-            idx,
-            dim.id
-          );
+          stmts.push({
+            sql: `UPDATE research_dimensions
+                  SET name = ?, description = ?, priority = ?, exploration_prompts_json = ?, order_index = ?
+                  WHERE id = ?`,
+            params: [
+              dim.name,
+              dim.description ?? "",
+              dim.priority ?? "required",
+              JSON.stringify(dim.exploration_prompts ?? []),
+              idx,
+              dim.id,
+            ],
+          });
         } else {
-          db.prepare(
-            `INSERT INTO research_dimensions (id, project_id, name, description, priority, exploration_prompts_json, order_index, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            dim.id || newId(),
-            id,
-            dim.name,
-            dim.description ?? "",
-            dim.priority ?? "required",
-            JSON.stringify(dim.exploration_prompts ?? []),
-            idx,
-            ts
-          );
+          stmts.push({
+            sql: `INSERT INTO research_dimensions (id, project_id, name, description, priority, exploration_prompts_json, order_index, created_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            params: [
+              dim.id || newId(),
+              id,
+              dim.name,
+              dim.description ?? "",
+              dim.priority ?? "required",
+              JSON.stringify(dim.exploration_prompts ?? []),
+              idx,
+              ts,
+            ],
+          });
         }
       });
     }
 
-    if (d.status && d.status !== existing.project.status) {
-      logAudit({
-        workspaceId: session.workspace.id,
-        userId: session.user.id,
-        action: `project.${d.status}`,
-        entityType: "project",
-        entityId: id,
-        metadata: { title: d.title ?? existing.project.title },
-      });
-    } else {
-      logAudit({
-        workspaceId: session.workspace.id,
-        userId: session.user.id,
-        action: "project.updated",
-        entityType: "project",
-        entityId: id,
-        metadata: { title: d.title ?? existing.project.title },
-      });
-    }
+    await db.batch(stmts);
 
-    const updated = getFullProject(id, session.workspace.id);
+    await logAudit({
+      workspaceId: session.workspace.id,
+      userId: session.user.id,
+      action:
+        d.status && d.status !== existing.project.status
+          ? `project.${d.status}`
+          : "project.updated",
+      entityType: "project",
+      entityId: id,
+      metadata: { title: d.title ?? existing.project.title },
+    });
+
+    const updated = await getFullProject(id, session.workspace.id);
     return NextResponse.json(updated);
   } catch (err) {
     return NextResponse.json(
@@ -246,7 +252,6 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  // Duplicate project
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -256,12 +261,12 @@ export async function POST(
   if (body.action !== "duplicate") {
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
   }
-  const source = getFullProject(id, session.workspace.id);
+  const source = await getFullProject(id, session.workspace.id);
   if (!source) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  const duplicated = createProjectRecord({
+  const duplicated = await createProjectRecord({
     workspaceId: session.workspace.id,
     userId: session.user.id,
     title: `${source.project.title} (Copy)`,
@@ -311,16 +316,17 @@ export async function DELETE(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
-  const existing = getFullProject(id, session.workspace.id);
+  const existing = await getFullProject(id, session.workspace.id);
   if (!existing) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
-  const db = getDb();
-  db.prepare("DELETE FROM projects WHERE id = ? AND workspace_id = ?").run(
+  const db = await getDb();
+  await db.execute(
+    "DELETE FROM projects WHERE id = ? AND workspace_id = ?",
     id,
     session.workspace.id
   );
-  logAudit({
+  await logAudit({
     workspaceId: session.workspace.id,
     userId: session.user.id,
     action: "project.deleted",
