@@ -1,0 +1,543 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  LayoutDashboard,
+  FileText,
+  FolderOpen,
+  LayoutTemplate,
+  Sparkles,
+  Lightbulb,
+  FileBarChart2,
+  Users,
+  UserCog,
+  Plug,
+  Settings,
+  HelpCircle,
+  Plus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Sun,
+  Moon,
+  Menu,
+  X,
+  LogOut,
+  MessageSquare,
+  SlidersHorizontal,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Input, Label, Textarea } from "@/components/ui/form-controls";
+import { useTheme, useToast } from "@/components/providers";
+import type { CollectionMode, DefaultInterface, User, Workspace } from "@/types/domain";
+
+interface AppShellProps {
+  user: User;
+  workspace: Workspace;
+  children: React.ReactNode;
+}
+
+const NAV_GROUPS = [
+  {
+    label: "WORKSPACE",
+    items: [
+      { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
+      { href: "/forms", label: "All Forms", icon: FileText },
+      { href: "/folders", label: "Folders", icon: FolderOpen },
+      { href: "/templates", label: "Templates", icon: LayoutTemplate },
+    ],
+  },
+  {
+    label: "INTELLIGENCE",
+    items: [
+      { href: "/assistant", label: "Research Assistant", icon: Sparkles, accent: true },
+      { href: "/insights", label: "Insights", icon: Lightbulb },
+      { href: "/reports", label: "Reports", icon: FileBarChart2 },
+    ],
+  },
+  {
+    label: "MANAGEMENT",
+    items: [
+      { href: "/respondents", label: "Respondents", icon: Users },
+      { href: "/team", label: "Team", icon: UserCog },
+      { href: "/integrations", label: "Integrations", icon: Plug },
+    ],
+  },
+];
+
+export function AppShell({ user, workspace, children }: AppShellProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { theme, toggleTheme } = useTheme();
+  const { toast } = useToast();
+
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const [newTitle, setNewTitle] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const [newFolder, setNewFolder] = useState("");
+  const [newMode, setNewMode] = useState<CollectionMode>("form_only");
+  const [newDefaultIface, setNewDefaultIface] = useState<DefaultInterface>("form");
+  const [creating, setCreating] = useState(false);
+
+  async function handleSignOut() {
+    await fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "signout" }),
+    });
+    router.push("/");
+    router.refresh();
+  }
+
+  async function handleCreateProject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    setCreating(true);
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: newTitle.trim(),
+          description: newDesc.trim(),
+          folder_name: newFolder.trim() || null,
+          collection_mode: newMode,
+          default_interface:
+            newMode === "conversational_only"
+              ? "conversational"
+              : newMode === "form_only"
+              ? "form"
+              : newDefaultIface,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not create project");
+      setCreateOpen(false);
+      setNewTitle("");
+      setNewDesc("");
+      setNewFolder("");
+      toast({ title: "Project created", description: data.project.title, variant: "success" });
+      router.push(`/projects/${data.project.id}?tab=builder`);
+      router.refresh();
+    } catch (err) {
+      toast({
+        title: "Creation failed",
+        description: err instanceof Error ? err.message : "Try again.",
+        variant: "error",
+      });
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  const sidebarContent = (isMobile = false) => (
+    <div className="flex h-full flex-col bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
+      {/* Brand + Collapse */}
+      <div className="flex h-13 items-center justify-between border-b border-[var(--border-primary)] px-3">
+        <Link
+          href="/dashboard"
+          className="flex items-center gap-2 min-w-0"
+          onClick={() => isMobile && setMobileOpen(false)}
+        >
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[10px] font-bold tracking-tight text-[var(--btn-primary-fg)]">
+            CCR
+          </div>
+          {(!collapsed || isMobile) && (
+            <div className="min-w-0">
+              <div className="truncate text-[13px] font-semibold leading-tight">
+                CCR Forms
+              </div>
+              <div className="truncate text-[11px] text-[var(--text-secondary)] leading-tight">
+                {workspace.name}
+              </div>
+            </div>
+          )}
+        </Link>
+        {isMobile ? (
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Prominent Create New Action */}
+      <div className="p-3">
+        <Button
+          onClick={() => {
+            setCreateOpen(true);
+            if (isMobile) setMobileOpen(false);
+          }}
+          className={cn("w-full", collapsed && !isMobile ? "px-0" : "justify-start")}
+          size="sm"
+          title="Create New Project"
+        >
+          <Plus className="h-3.5 w-3.5 shrink-0" />
+          {(!collapsed || isMobile) && <span>Create New</span>}
+        </Button>
+      </div>
+
+      {/* Navigation Groups */}
+      <nav className="flex-1 overflow-y-auto px-2 pb-3 space-y-5" aria-label="Main navigation">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label}>
+            {(!collapsed || isMobile) && (
+              <div className="px-2 pb-1.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+                {group.label}
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const active =
+                  pathname === item.href ||
+                  (item.href !== "/dashboard" && pathname.startsWith(item.href));
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => isMobile && setMobileOpen(false)}
+                    title={collapsed && !isMobile ? item.label : undefined}
+                    className={cn(
+                      "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors",
+                      active
+                        ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)]",
+                      collapsed && !isMobile && "justify-center px-0"
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        item.accent ? "text-[#14B8A6]" : active ? "text-[var(--text-primary)]" : ""
+                      )}
+                    />
+                    {(!collapsed || isMobile) && (
+                      <span className="truncate">{item.label}</span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Bottom Navigation */}
+      <div className="border-t border-[var(--border-primary)] p-2 space-y-0.5">
+        <Link
+          href="/settings"
+          onClick={() => isMobile && setMobileOpen(false)}
+          title={collapsed && !isMobile ? "Settings" : undefined}
+          className={cn(
+            "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors",
+            pathname.startsWith("/settings")
+              ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)]",
+            collapsed && !isMobile && "justify-center px-0"
+          )}
+        >
+          <Settings className="h-4 w-4 shrink-0" />
+          {(!collapsed || isMobile) && <span>Settings</span>}
+        </Link>
+        <Link
+          href="/help"
+          onClick={() => isMobile && setMobileOpen(false)}
+          title={collapsed && !isMobile ? "Help" : undefined}
+          className={cn(
+            "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors",
+            pathname.startsWith("/help")
+              ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)]",
+            collapsed && !isMobile && "justify-center px-0"
+          )}
+        >
+          <HelpCircle className="h-4 w-4 shrink-0" />
+          {(!collapsed || isMobile) && <span>Help</span>}
+        </Link>
+
+        {/* User profile + Theme toggle + Sign out */}
+        <div
+          className={cn(
+            "mt-2 flex items-center justify-between gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-2 py-1.5",
+            collapsed && !isMobile && "flex-col py-2"
+          )}
+        >
+          <Link
+            href="/settings"
+            className="flex min-w-0 items-center gap-2"
+            title={user.email}
+          >
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[11px] font-semibold">
+              {user.name.slice(0, 1).toUpperCase()}
+            </div>
+            {(!collapsed || isMobile) && (
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-medium leading-tight">
+                  {user.name}
+                </div>
+                <div className="truncate text-[11px] text-[var(--text-muted)] leading-tight">
+                  {user.email}
+                </div>
+              </div>
+            )}
+          </Link>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              aria-label="Toggle theme"
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            >
+              {theme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[#EF4444]"
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* Desktop Sidebar */}
+      <aside
+        className={cn(
+          "no-print hidden md:flex md:flex-col md:fixed md:inset-y-0 md:left-0 z-30 border-r border-[var(--border-primary)] transition-[width] duration-150",
+          collapsed ? "w-[60px]" : "w-[232px]"
+        )}
+      >
+        {sidebarContent(false)}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="no-print fixed inset-0 z-50 md:hidden">
+          <div
+            className="fixed inset-0 bg-black/50"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="fixed inset-y-0 left-0 w-64 border-r border-[var(--border-primary)]">
+            {sidebarContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Wrapper */}
+      <div
+        className={cn(
+          "flex flex-1 flex-col min-w-0 transition-[padding] duration-150",
+          collapsed ? "md:pl-[60px]" : "md:pl-[232px]"
+        )}
+      >
+        {/* Mobile Header */}
+        <header className="no-print sticky top-0 z-20 flex h-12 items-center justify-between border-b border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 md:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            aria-label="Open menu"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <span className="text-[13px] font-semibold">CCR Forms</span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              aria-label="Toggle theme"
+            >
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <Button size="xs" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              New
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 min-w-0">{children}</main>
+      </div>
+
+      {/* Create New Project Modal */}
+      <Dialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Create new collection project"
+        description="Start with a traditional form, an adaptive conversational study, or let respondents choose."
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleCreateProject} className="space-y-4">
+          <div>
+            <Label htmlFor="new-proj-title">Project title</Label>
+            <Input
+              id="new-proj-title"
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="e.g. Post-Onboarding Usability Study"
+            />
+          </div>
+          <div>
+            <Label htmlFor="new-proj-desc">Research description (optional)</Label>
+            <Textarea
+              id="new-proj-desc"
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              placeholder="Briefly describe what this study aims to understand..."
+              className="min-h-[64px]"
+            />
+          </div>
+          <div>
+            <Label htmlFor="new-proj-folder">Folder (optional)</Label>
+            <Input
+              id="new-proj-folder"
+              value={newFolder}
+              onChange={(e) => setNewFolder(e.target.value)}
+              placeholder="e.g. Higher Education, Product Research"
+            />
+          </div>
+
+          <div>
+            <Label>Collection mode</Label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {[
+                {
+                  id: "form_only" as const,
+                  label: "Form only",
+                  desc: "Structured questions",
+                  icon: FileText,
+                },
+                {
+                  id: "conversational_only" as const,
+                  label: "Conversational",
+                  desc: "Adaptive AI interview",
+                  icon: MessageSquare,
+                },
+                {
+                  id: "both" as const,
+                  label: "Respondent choice",
+                  desc: "Form + AI interview",
+                  icon: SlidersHorizontal,
+                },
+              ].map((opt) => {
+                const Icon = opt.icon;
+                const active = newMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setNewMode(opt.id)}
+                    className={cn(
+                      "rounded-md border p-2.5 text-left transition-colors cursor-pointer",
+                      active
+                        ? "border-[#14B8A6] bg-[#14B8A6]/5"
+                        : "border-[var(--border-primary)] hover:bg-[var(--bg-secondary)]"
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "h-4 w-4",
+                        active ? "text-[#14B8A6]" : "text-[var(--text-secondary)]"
+                      )}
+                    />
+                    <div className="mt-1.5 text-[12px] font-medium">{opt.label}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">{opt.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {newMode === "both" && (
+            <div>
+              <Label>Default interface shown first</Label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewDefaultIface("form")}
+                  className={cn(
+                    "flex-1 rounded border px-3 py-1.5 text-[12px] font-medium cursor-pointer",
+                    newDefaultIface === "form"
+                      ? "border-[var(--text-primary)] bg-[var(--bg-secondary)]"
+                      : "border-[var(--border-primary)] text-[var(--text-secondary)]"
+                  )}
+                >
+                  Traditional Form
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewDefaultIface("conversational")}
+                  className={cn(
+                    "flex-1 rounded border px-3 py-1.5 text-[12px] font-medium cursor-pointer",
+                    newDefaultIface === "conversational"
+                      ? "border-[#14B8A6] bg-[#14B8A6]/10 text-[#0F766E] dark:text-[#2DD4BF]"
+                      : "border-[var(--border-primary)] text-[var(--text-secondary)]"
+                  )}
+                >
+                  Conversational Interview
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between border-t border-[var(--border-primary)] pt-3">
+            <Link
+              href="/assistant"
+              onClick={() => setCreateOpen(false)}
+              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Or generate with Research Assistant
+            </Link>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" loading={creating}>
+                Create Project
+              </Button>
+            </div>
+          </div>
+        </form>
+      </Dialog>
+    </div>
+  );
+}
