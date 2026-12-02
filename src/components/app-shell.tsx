@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Textarea } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 import type { CollectionMode, DefaultInterface, User, Workspace } from "@/types/domain";
 
 interface AppShellProps {
@@ -145,15 +146,12 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           className="flex items-center gap-2 min-w-0"
           onClick={() => isMobile && setMobileOpen(false)}
         >
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[10px] font-bold tracking-tight text-[var(--btn-primary-fg)]">
-            CCR
-          </div>
-          {(!collapsed || isMobile) && (
+          {collapsed && !isMobile ? (
+            <BrandLogo size="xs" className="shrink-0" />
+          ) : (
             <div className="min-w-0">
-              <div className="truncate text-[13px] font-semibold leading-tight">
-                CCR Forms
-              </div>
-              <div className="truncate text-[11px] text-[var(--text-secondary)] leading-tight">
+              <BrandLogo size="sm" showFormsLabel />
+              <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] leading-tight">
                 {workspace.name}
               </div>
             </div>
@@ -376,7 +374,9 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           >
             <Menu className="h-4 w-4" />
           </button>
-          <span className="text-[13px] font-semibold">CCR Forms</span>
+          <Link href="/dashboard" aria-label="CCR Forms Dashboard">
+            <BrandLogo size="sm" showFormsLabel />
+          </Link>
           <div className="flex items-center gap-1">
             <button
               type="button"

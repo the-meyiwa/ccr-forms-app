@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useToast } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 
 export default function SignUpPage() {
   const router = useRouter();
@@ -50,11 +51,8 @@ export default function SignUpPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
-        <div className="flex items-center gap-2 mb-5">
-          <div className="flex h-6 w-6 items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[10px] font-bold text-[var(--btn-primary-fg)]">
-            CCR
-          </div>
-          <span className="text-[13px] font-semibold">CCR Forms</span>
+        <div className="mb-5">
+          <BrandLogo size="md" showFormsLabel />
         </div>
 
         <h1 className="text-[20px] font-semibold tracking-tight">Create your account</h1>

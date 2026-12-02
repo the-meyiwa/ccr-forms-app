@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import { useTheme } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 import { TraditionalFormRunner } from "./traditional-form-runner";
 import { ConversationalRunner } from "./conversational-runner";
 import type {
@@ -146,12 +147,7 @@ export function PublicCollectionClient({
       {!embedded && (
         <header className="border-b border-[var(--border-primary)]">
           <div className="mx-auto flex h-12 max-w-2xl items-center justify-between px-4">
-            <div className="flex items-center gap-2">
-              <div className="flex h-5 w-5 items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[9px] font-bold text-[var(--btn-primary-fg)]">
-                CCR
-              </div>
-              <span className="text-[12px] font-semibold">CCR Forms</span>
-            </div>
+            <BrandLogo size="sm" showFormsLabel />
             <div className="flex items-center gap-2">
               {data?.project.collection_mode === "both" && selectedMode && (
                 <button

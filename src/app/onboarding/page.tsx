@@ -6,6 +6,7 @@ import { ArrowRight, MessageSquare, Compass, FileSearch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/form-controls";
 import { useToast } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -64,10 +65,7 @@ export default function OnboardingPage() {
     <div className="min-h-screen bg-[var(--bg-primary)] px-4 py-12 flex items-center justify-center">
       <div className="w-full max-w-2xl space-y-6">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[11px] font-bold text-[var(--btn-primary-fg)]">
-            CCR
-          </div>
-          <span className="text-[14px] font-semibold">Welcome to CCR Forms</span>
+          <BrandLogo size="md" showFormsLabel />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

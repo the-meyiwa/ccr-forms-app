@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useToast } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -72,6 +73,9 @@ export default function ResetPasswordPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
+        <div className="mb-4">
+          <BrandLogo size="md" showFormsLabel />
+        </div>
         <h1 className="text-[20px] font-semibold tracking-tight">Reset password</h1>
         <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
           {step === "request"

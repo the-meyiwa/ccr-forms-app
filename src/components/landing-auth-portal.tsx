@@ -7,6 +7,7 @@ import { ArrowRight, Sun, Moon, Sparkles, MessageSquare, FileText, BarChart3 } f
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
+import { BrandLogo } from "@/components/brand-logo";
 
 export function LandingAuthPortal() {
   const router = useRouter();
@@ -68,12 +69,9 @@ export function LandingAuthPortal() {
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       <header className="border-b border-[var(--border-primary)]">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded border border-[var(--border-primary)] bg-[var(--btn-primary-bg)] text-[11px] font-bold tracking-tight text-[var(--btn-primary-fg)]">
-              CCR
-            </div>
-            <span className="text-[14px] font-semibold tracking-tight">CCR Forms</span>
-          </div>
+          <Link href="/" className="flex items-center gap-2">
+            <BrandLogo size="md" showFormsLabel />
+          </Link>
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
