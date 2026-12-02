@@ -29,15 +29,43 @@ export interface R2BucketLike {
 export interface CloudflareWorkerEnv {
   DB?: D1DatabaseLike;
   UPLOADS?: R2BucketLike;
-  AI_API_KEY?: string;
+
+  // Server-side AI Provider Secrets (NEVER expose via NEXT_PUBLIC_*)
+  GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
-  AI_BASE_URL?: string;
+  /** @deprecated Legacy alias for OPENAI_API_KEY */
+  AI_API_KEY?: string;
+
+  // Model & Endpoint Configuration
+  GEMINI_MODEL?: string;
+  GEMINI_BASE_URL?: string;
+  OPENAI_MODEL?: string;
   OPENAI_BASE_URL?: string;
+  /** @deprecated Legacy aliases */
+  AI_BASE_URL?: string;
   AI_MODEL?: string;
+
+  // Task-based AI Routing Configuration ("gemini" | "openai")
+  AI_PROVIDER_INTERVIEW?: string;
+  AI_PROVIDER_CONTEXT?: string;
+  AI_PROVIDER_QUESTION_GEN?: string;
+  AI_PROVIDER_ASSISTANT?: string;
+  AI_PROVIDER_EXTRACTION?: string;
+  AI_PROVIDER_THEME_ANALYSIS?: string;
+  AI_PROVIDER_INSIGHT_GEN?: string;
+  AI_PROVIDER_REPORT_GEN?: string;
+
+  // Orchestration Controls
+  AI_FALLBACK_ENABLED?: string;
+  AI_CROSS_VALIDATE_ENABLED?: string;
   AI_TIMEOUT_MS?: string;
+  AI_MAX_RETRIES?: string;
+
+  // Optional Supabase & App URL
   NEXT_PUBLIC_SUPABASE_URL?: string;
   NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  NEXT_PUBLIC_APP_URL?: string;
 }
 
 let cachedEnv: CloudflareWorkerEnv | null | undefined;
@@ -58,7 +86,9 @@ export async function getCloudflareEnv(): Promise<CloudflareWorkerEnv | null> {
   }
 }
 
-export async function getEnvVar(key: keyof CloudflareWorkerEnv): Promise<string | undefined> {
+export async function getEnvVar(
+  key: keyof CloudflareWorkerEnv
+): Promise<string | undefined> {
   const cfEnv = await getCloudflareEnv();
   const cfVal = cfEnv?.[key];
   if (typeof cfVal === "string" && cfVal.trim().length > 0) {

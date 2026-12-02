@@ -30,7 +30,12 @@ import { Input, Select, Label } from "@/components/ui/form-controls";
 import { Badge, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/dialog";
 import { useTheme, useToast } from "@/components/providers";
-import type { AiInsight, InsightCategory, Theme } from "@/types/domain";
+import {
+  normalizeInsightCategory,
+  type AiInsight,
+  type CanonicalInsightCategory,
+  type Theme,
+} from "@/types/domain";
 import type { DescriptiveStatBlock } from "@/lib/ai/services/analysis-and-reports";
 
 interface InsightsPayload {
@@ -47,29 +52,35 @@ interface InsightsPayload {
 }
 
 const EPISTEMIC_META: Record<
-  InsightCategory,
+  CanonicalInsightCategory,
   {
     label: string;
     subtitle: string;
-    badgeVariant: "green" | "blue" | "amber" | "neutral";
+    badgeVariant: "green" | "teal" | "blue" | "amber" | "neutral";
     icon: React.ComponentType<{ className?: string }>;
   }
 > = {
-  reported_finding: {
-    label: "Reported Findings",
-    subtitle: "Information explicitly communicated by respondents",
+  explicit_statement: {
+    label: "Explicit Respondent Statements",
+    subtitle: "Information directly communicated verbatim by respondents",
     badgeVariant: "green",
+    icon: CheckCircle2,
+  },
+  clarified_statement: {
+    label: "Clarified Respondent Statements",
+    subtitle: "Details clarified by respondents during adaptive follow-up turns",
+    badgeVariant: "teal",
     icon: CheckCircle2,
   },
   observed_pattern: {
     label: "Observed Patterns",
-    subtitle: "Recurring patterns identified across multiple responses",
+    subtitle: "Recurring descriptive patterns identified across multiple responses",
     badgeVariant: "blue",
     icon: Info,
   },
   ai_interpretation: {
-    label: "AI Interpretations",
-    subtitle: "Potential contextual explanations — distinct from reported facts",
+    label: "AI-Generated Interpretations",
+    subtitle: "Tentative contextual explanations — distinct from reported facts",
     badgeVariant: "amber",
     icon: AlertTriangle,
   },
@@ -178,7 +189,9 @@ export function InsightsTab({ projectId }: { projectId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[15px] font-semibold whitespace-nowrap">Research Intelligence Engine</h2>
             {!data.aiConfigured && (
-              <Badge variant="amber">Demo Synthesis Mode (Set AI_API_KEY for live LLM)</Badge>
+              <Badge variant="amber">
+                Demo Synthesis Mode (Set GEMINI_API_KEY / OPENAI_API_KEY for live LLM)
+              </Badge>
             )}
           </div>
           <p className="text-[12px] text-[var(--text-secondary)]">
@@ -218,15 +231,18 @@ export function InsightsTab({ projectId }: { projectId: string }) {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {(
               [
-                "reported_finding",
+                "explicit_statement",
+                "clarified_statement",
                 "observed_pattern",
                 "ai_interpretation",
                 "unverified_hypothesis",
-              ] as InsightCategory[]
+              ] as CanonicalInsightCategory[]
             ).map((cat) => {
               const meta = EPISTEMIC_META[cat];
               const Icon = meta.icon;
-              const items = data.insights.filter((i) => i.category === cat);
+              const items = data.insights.filter(
+                (i) => normalizeInsightCategory(i.category) === cat
+              );
               return (
                 <div
                   key={cat}

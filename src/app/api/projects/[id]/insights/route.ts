@@ -9,7 +9,10 @@ import {
 } from "@/lib/ai/services/analysis-and-reports";
 import { safeJsonParse } from "@/lib/utils";
 import { isAiConfigured } from "@/lib/ai/provider";
-import type { InsightEvidenceRef } from "@/types/domain";
+import {
+  normalizeInsightCategory,
+  type InsightEvidenceRef,
+} from "@/types/domain";
 
 export async function GET(
   _req: Request,
@@ -70,7 +73,7 @@ export async function GET(
   const insights = insightRows.map((i) => ({
     id: String(i.id),
     project_id: String(i.project_id),
-    category: String(i.category),
+    category: normalizeInsightCategory(String(i.category)),
     title: String(i.title),
     description: String(i.description),
     confidence_level: String(i.confidence_level),
@@ -94,7 +97,7 @@ export async function GET(
 }
 
 export async function POST(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const session = await getAuthSession();
@@ -108,10 +111,15 @@ export async function POST(
   }
 
   try {
+    const body = await req.json().catch(() => ({}));
+    const enableCrossValidation = Boolean(
+      body && typeof body === "object" && "crossValidate" in body && body.crossValidate
+    );
     const result = await runProjectIntelligencePipeline({
       projectId: id,
       workspaceId: session.workspace.id,
       userId: session.user.id,
+      enableCrossValidation,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {

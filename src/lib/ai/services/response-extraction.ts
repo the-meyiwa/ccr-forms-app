@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDb, newId, nowIso, type SqlParam } from "@/lib/db/sqlite";
-import { callStructuredAi, recordAiUsage } from "../provider";
+import { executeStructuredAi, recordAiUsage } from "../provider";
 
 const extractionSchema = z.object({
   summary: z.string().min(5),
@@ -9,6 +9,7 @@ const extractionSchema = z.object({
     z.object({
       finding_type: z.enum([
         "fact",
+        "clarified_detail",
         "challenge",
         "attitude",
         "behaviour",
@@ -40,11 +41,18 @@ function inferCategoryFromText(text: string): string {
 
 export async function extractFindingsForSubmission(
   submissionId: string
-): Promise<{ ok: boolean; findingsCount: number; simulated: boolean }> {
+): Promise<{
+  ok: boolean;
+  findingsCount: number;
+  simulated: boolean;
+  provider?: string;
+  model?: string;
+}> {
   const db = await getDb();
   const sub = await db.queryOne("SELECT * FROM submissions WHERE id = ?", submissionId);
   if (!sub) return { ok: false, findingsCount: 0, simulated: true };
 
+  // Raw answers and transcripts are NEVER modified or overwritten by extraction.
   await db.execute(
     "UPDATE submissions SET processing_status = 'processing' WHERE id = ?",
     submissionId
@@ -60,6 +68,7 @@ export async function extractFindingsForSubmission(
       sourceType: "form_answer" | "conversation_message";
       label: string;
       text: string;
+      isClarified: boolean;
     }> = [];
 
     if (mode === "form") {
@@ -79,24 +88,36 @@ export async function extractFindingsForSubmission(
           sourceType: "form_answer",
           label: String(a.q_title),
           text: raw,
+          isClarified: false,
         });
       }
     } else {
-      const msgs = await db.queryAll(
-        `SELECT id, content FROM conversation_messages
-         WHERE (submission_id = ? OR session_id = ?) AND role = 'respondent'
+      const allMsgs = await db.queryAll(
+        `SELECT id, role, content, is_clarification FROM conversation_messages
+         WHERE (submission_id = ? OR session_id = ?)
          ORDER BY created_at ASC`,
         submissionId,
         sub.session_id ? String(sub.session_id) : ""
       );
-      for (const m of msgs) {
+
+      let prevAssistantWasClarification = false;
+      for (const m of allMsgs) {
+        const role = String(m.role);
+        if (role === "assistant") {
+          prevAssistantWasClarification = Boolean(m.is_clarification);
+          continue;
+        }
+        if (role !== "respondent") continue;
         const txt = String(m.content ?? "").trim();
         if (!txt) continue;
         sourceItems.push({
           refId: String(m.id),
           sourceType: "conversation_message",
-          label: "Respondent statement",
+          label: prevAssistantWasClarification
+            ? "Clarified respondent statement"
+            : "Explicit respondent statement",
           text: txt,
+          isClarified: prevAssistantWasClarification,
         });
       }
     }
@@ -109,26 +130,42 @@ export async function extractFindingsForSubmission(
       return { ok: true, findingsCount: 0, simulated: true };
     }
 
-    const live = await callStructuredAi({
+    const live = await executeStructuredAi({
       service: "ResponseExtractionService",
-      systemPrompt: `You extract structured research findings from a single respondent submission.
-Never invent statements. Every evidence_quote MUST be verbatim from the provided answers/messages.
-Return JSON: { "summary": string, "categories": string[], "findings": [{ "finding_type": "fact|challenge|attitude|behaviour|contradiction|gap", "content": string, "normalized_category": string, "evidence_quote": string, "confidence": "high|medium|low" }] }`,
+      task: "response_extraction",
+      systemPrompt: `You are CCR Forms' ResponseExtractionService.
+Extract structured, evidence-grounded findings from a single respondent submission.
+Rules:
+1. Never invent, extrapolate, or paraphrase as if verbatim. Every evidence_quote MUST be an exact verbatim substring from the provided responses.
+2. Use finding_type="clarified_detail" when the respondent elaborated in response to a clarifying follow-up ("is_clarified": true).
+3. Use finding_type="fact" for explicit statements, "challenge" for obstacles, "attitude" for views, "behaviour" for habits/actions, "contradiction" for tensions, "gap" for unmet needs.
+Return ONLY valid JSON: { "summary": string, "categories": string[], "findings": [{ "finding_type": "fact|clarified_detail|challenge|attitude|behaviour|contradiction|gap", "content": string, "normalized_category": string, "evidence_quote": string, "confidence": "high|medium|low" }] }`,
       userPrompt: JSON.stringify({
         mode,
-        items: sourceItems.map((i) => ({ label: i.label, response: i.text })),
+        items: sourceItems.map((i) => ({
+          label: i.label,
+          is_clarified: i.isClarified,
+          response: i.text,
+        })),
       }),
       schema: extractionSchema,
       temperature: 0.2,
+      maxTokens: 1400,
     });
 
     let extracted: z.infer<typeof extractionSchema>;
     let simulated = false;
+    let provider: string | undefined;
+    let model: string | undefined;
 
     if (live) {
       extracted = live.data;
+      provider = live.provider;
+      model = live.model;
     } else {
       simulated = true;
+      provider = "demo";
+      model = "demo-extractor";
       const substantive = sourceItems.filter((i) => i.text.length >= 12);
       const targets = substantive.length > 0 ? substantive : sourceItems.slice(0, 3);
       const cats = new Set<string>();
@@ -139,8 +176,13 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
           /\b(hard|difficult|problem|issue|lack|miss|slow|fast|stress|delay|procrastin|crowded|noisy|packed|exhaust)\b/i.test(
             item.text
           );
+        const fType: "clarified_detail" | "challenge" | "fact" = item.isClarified
+          ? "clarified_detail"
+          : isChallenge
+          ? "challenge"
+          : "fact";
         return {
-          finding_type: (isChallenge ? "challenge" : "fact") as "challenge" | "fact",
+          finding_type: fType,
           content:
             item.sourceType === "form_answer"
               ? `${item.label}: ${item.text.slice(0, 140)}`
@@ -152,18 +194,25 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
       });
 
       extracted = {
-        summary: `Respondent provided ${sourceItems.length} ${mode === "form" ? "form answers" : "conversational turns"} highlighting ${Array.from(cats).slice(0, 2).join(" and ") || "study feedback"}.`,
+        summary: `Respondent provided ${sourceItems.length} ${
+          mode === "form" ? "form answers" : "conversational turns"
+        } highlighting ${Array.from(cats).slice(0, 2).join(" and ") || "study feedback"}.`,
         categories: Array.from(cats),
         findings,
       };
 
       recordAiUsage({
         service: "ResponseExtractionService",
+        task: "response_extraction",
+        provider: "demo",
         model: "demo-extractor",
         promptTokens: 0,
         completionTokens: 0,
+        totalTokens: 0,
         latencyMs: 8,
         simulated: true,
+        fallbackUsed: false,
+        status: "ok",
         timestamp: new Date().toISOString(),
       });
     }
@@ -180,8 +229,26 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
     for (const f of extracted.findings) {
       const matchedSource =
         sourceItems.find((s) =>
-          s.text.toLowerCase().includes(f.evidence_quote.slice(0, 25).toLowerCase())
+          s.text
+            .toLowerCase()
+            .includes(
+              f.evidence_quote
+                .slice(0, Math.min(25, f.evidence_quote.length))
+                .toLowerCase()
+            )
         ) ?? primarySource;
+
+      // Guarantee verbatim grounding to original submission text
+      const verifiedQuote = matchedSource.text
+        .toLowerCase()
+        .includes(
+          f.evidence_quote
+            .slice(0, Math.min(20, f.evidence_quote.length))
+            .toLowerCase()
+        )
+        ? f.evidence_quote
+        : matchedSource.text.slice(0, 220);
+
       stmts.push({
         sql: `INSERT INTO extracted_findings (
           id, submission_id, project_id, workspace_id, finding_type, content,
@@ -195,7 +262,7 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
           f.finding_type,
           f.content,
           f.normalized_category,
-          f.evidence_quote,
+          verifiedQuote,
           matchedSource.sourceType,
           matchedSource.refId,
           f.confidence,
@@ -212,9 +279,15 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
     });
 
     await db.batch(stmts);
-    return { ok: true, findingsCount: extracted.findings.length, simulated };
+    return {
+      ok: true,
+      findingsCount: extracted.findings.length,
+      simulated,
+      provider,
+      model,
+    };
   } catch (err) {
-    console.warn("[ResponseExtractionService] Failed:", err);
+    console.warn("[ResponseExtractionService] Failed; raw submission preserved:", err);
     await db.execute(
       "UPDATE submissions SET processing_status = 'failed' WHERE id = ?",
       submissionId
@@ -222,3 +295,7 @@ Return JSON: { "summary": string, "categories": string[], "findings": [{ "findin
     return { ok: false, findingsCount: 0, simulated: true };
   }
 }
+
+export const ResponseExtractionService = {
+  extractFindingsForSubmission,
+};

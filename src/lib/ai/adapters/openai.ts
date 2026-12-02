@@ -1,0 +1,161 @@
+import {
+  AiProviderError,
+  sanitizeErrorMessage,
+  type AiCompletionRequest,
+  type AiCompletionResponse,
+  type AiProviderAdapter,
+} from "./types";
+
+interface OpenAiChatResponse {
+  choices?: Array<{
+    message?: { content?: string | null };
+    finish_reason?: string;
+  }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+  error?: {
+    message?: string;
+    type?: string;
+    code?: string;
+  };
+}
+
+export const openaiAdapter: AiProviderAdapter = {
+  provider: "openai",
+
+  async complete(req: AiCompletionRequest): Promise<AiCompletionResponse> {
+    if (!req.apiKey) {
+      throw new AiProviderError({
+        provider: "openai",
+        code: "UNCONFIGURED",
+        message: "OPENAI_API_KEY is not configured.",
+        retryable: false,
+      });
+    }
+
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), req.timeoutMs);
+
+    try {
+      const url = `${req.baseUrl}/chat/completions`;
+      const payload: Record<string, unknown> = {
+        model: req.model,
+        temperature: req.temperature ?? 0.25,
+        max_tokens: req.maxTokens ?? 1600,
+        messages: [
+          { role: "system", content: req.systemPrompt },
+          { role: "user", content: req.userPrompt },
+        ],
+      };
+
+      if (req.jsonMode) {
+        payload.response_format = { type: "json_object" };
+      }
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${req.apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify(payload),
+      });
+
+      clearTimeout(timer);
+
+      if (!res.ok) {
+        let errDetail = `OpenAI API returned HTTP ${res.status}`;
+        try {
+          const errJson = (await res.json()) as OpenAiChatResponse;
+          if (errJson?.error?.message) {
+            errDetail = `OpenAI API HTTP ${res.status}: ${sanitizeErrorMessage(
+              errJson.error.message,
+              req.apiKey
+            )}`;
+          }
+        } catch {
+          // ignore body parse failure
+        }
+
+        if (res.status === 401 || res.status === 403) {
+          throw new AiProviderError({
+            provider: "openai",
+            code: "AUTH_ERROR",
+            status: res.status,
+            message: errDetail,
+            retryable: false,
+          });
+        }
+        if (res.status === 429) {
+          throw new AiProviderError({
+            provider: "openai",
+            code: "RATE_LIMITED",
+            status: res.status,
+            message: errDetail,
+            retryable: true,
+          });
+        }
+        throw new AiProviderError({
+          provider: "openai",
+          code: "PROVIDER_HTTP_ERROR",
+          status: res.status,
+          message: errDetail,
+          retryable: res.status >= 500 || res.status === 408,
+        });
+      }
+
+      const json = (await res.json()) as OpenAiChatResponse;
+      const choice = json.choices?.[0];
+      const content = (choice?.message?.content ?? "").trim();
+
+      if (!content) {
+        throw new AiProviderError({
+          provider: "openai",
+          code: "EMPTY_RESPONSE",
+          message: `OpenAI returned an empty response (finish_reason=${choice?.finish_reason ?? "unknown"}).`,
+          retryable: true,
+        });
+      }
+
+      const promptTokens = json.usage?.prompt_tokens ?? 0;
+      const completionTokens = json.usage?.completion_tokens ?? 0;
+      const totalTokens =
+        json.usage?.total_tokens ?? promptTokens + completionTokens;
+
+      return {
+        content,
+        provider: "openai",
+        model: req.model,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        latencyMs: Date.now() - started,
+        finishReason: choice?.finish_reason,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof AiProviderError) throw err;
+
+      const isAbort =
+        err instanceof Error &&
+        (err.name === "AbortError" || /aborted|timeout/i.test(err.message));
+
+      throw new AiProviderError({
+        provider: "openai",
+        code: isAbort ? "TIMEOUT" : "NETWORK_ERROR",
+        message: isAbort
+          ? `OpenAI request timed out after ${req.timeoutMs}ms.`
+          : sanitizeErrorMessage(
+              err instanceof Error ? err.message : "OpenAI network error",
+              req.apiKey
+            ),
+        retryable: true,
+      });
+    }
+  },
+};

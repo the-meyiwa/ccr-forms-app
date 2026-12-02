@@ -24,8 +24,29 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       DB: bindings.d1({ name: "ccr-forms-db" }),
       UPLOADS: bindings.r2({ name: "ccr-forms-uploads" }),
-      AI_BASE_URL: bindings.text("https://api.openai.com/v1"),
-      AI_MODEL: bindings.text("gpt-4o-mini"),
+
+      // Non-secret AI model and task-routing configuration.
+      // Secrets GEMINI_API_KEY and OPENAI_API_KEY are configured via Worker Secrets only.
+      GEMINI_MODEL: bindings.text("gemini-2.5-flash"),
+      GEMINI_BASE_URL: bindings.text(
+        "https://generativelanguage.googleapis.com/v1beta"
+      ),
+      OPENAI_MODEL: bindings.text("gpt-4o-mini"),
+      OPENAI_BASE_URL: bindings.text("https://api.openai.com/v1"),
+
+      AI_PROVIDER_INTERVIEW: bindings.text("gemini"),
+      AI_PROVIDER_CONTEXT: bindings.text("gemini"),
+      AI_PROVIDER_QUESTION_GEN: bindings.text("gemini"),
+      AI_PROVIDER_ASSISTANT: bindings.text("gemini"),
+      AI_PROVIDER_EXTRACTION: bindings.text("openai"),
+      AI_PROVIDER_THEME_ANALYSIS: bindings.text("openai"),
+      AI_PROVIDER_INSIGHT_GEN: bindings.text("openai"),
+      AI_PROVIDER_REPORT_GEN: bindings.text("openai"),
+
+      AI_FALLBACK_ENABLED: bindings.text("true"),
+      AI_CROSS_VALIDATE_ENABLED: bindings.text("false"),
+      AI_TIMEOUT_MS: bindings.text("25000"),
+      AI_MAX_RETRIES: bindings.text("2"),
     },
   }),
 });

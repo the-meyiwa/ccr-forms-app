@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { callStructuredAi, recordAiUsage } from "../provider";
+import { executeStructuredAi, recordAiUsage } from "../provider";
 
 export const generatedProjectBlueprintSchema = z.object({
   title: z.string().min(3),
@@ -71,6 +71,18 @@ export const generatedProjectBlueprintSchema = z.object({
 
 export type GeneratedProjectBlueprint = z.infer<typeof generatedProjectBlueprintSchema>;
 
+const followUpSuggestionsSchema = z.object({
+  questions: z
+    .array(
+      z.object({
+        question: z.string().min(5),
+        rationale: z.string().min(4),
+        is_clarification: z.boolean().default(true),
+      })
+    )
+    .min(1),
+});
+
 function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint {
   const lower = prompt.toLowerCase();
 
@@ -101,7 +113,8 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
       dimensions: [
         {
           name: "Study Habits & Exam Preparation",
-          description: "Weekly study consistency, active recall vs passive review, and deadline urgency.",
+          description:
+            "Weekly study consistency, active recall vs passive review, and deadline urgency.",
           priority: "required",
           exploration_prompts: [
             "How do you usually organize your study time across a typical week?",
@@ -109,7 +122,8 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
         },
         {
           name: "Teaching Quality & Lecture Pacing",
-          description: "Clarity of explanations, worked examples, and alignment between lectures and exams.",
+          description:
+            "Clarity of explanations, worked examples, and alignment between lectures and exams.",
           priority: "required",
           exploration_prompts: [
             "When you feel lost in a lecture, what usually causes it?",
@@ -117,13 +131,17 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
         },
         {
           name: "Academic Resources & Support",
-          description: "Access to textbooks, office hours, quiet spaces, and peer groups.",
+          description:
+            "Access to textbooks, office hours, quiet spaces, and peer groups.",
           priority: "optional",
-          exploration_prompts: ["Which campus or course resources do you rely on most?"],
+          exploration_prompts: [
+            "Which campus or course resources do you rely on most?",
+          ],
         },
         {
           name: "Personal & Financial Constraints",
-          description: "Part-time employment, commuting, or personal obligations competing with coursework.",
+          description:
+            "Part-time employment, commuting, or personal obligations competing with coursework.",
           priority: "exploratory",
           exploration_prompts: [
             "Are there outside commitments that regularly compete with your study schedule?",
@@ -199,8 +217,10 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
             },
             {
               type: "long_text",
-              title: "Describe a recent moment you struggled in a course and what would have helped most.",
-              description: "Concrete examples help distinguish teaching issues from study routines.",
+              title:
+                "Describe a recent moment you struggled in a course and what would have helped most.",
+              description:
+                "Concrete examples help distinguish teaching issues from study routines.",
               placeholder: "Share your experience...",
               required: false,
               options: [],
@@ -212,16 +232,21 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
     };
   }
 
-  // Generic intelligent research framework derived from the user's topic
   const cleanedTopic = prompt
-    .replace(/^(create|build|make|design|i want to create|generate)\s+(a|an)?\s*(survey|form|study|research project|interview)?\s*(about|on|to understand|for)?\s*/i, "")
+    .replace(
+      /^(create|build|make|design|i want to create|generate)\s+(a|an)?\s*(survey|form|study|research project|interview)?\s*(about|on|to understand|for)?\s*/i,
+      ""
+    )
     .trim();
   const titleTopic = cleanedTopic
     ? cleanedTopic.charAt(0).toUpperCase() + cleanedTopic.slice(1, 68)
     : "Custom Research Study";
 
   return {
-    title: titleTopic.endsWith("Study") || titleTopic.endsWith("Survey") ? titleTopic : `${titleTopic} Study`,
+    title:
+      titleTopic.endsWith("Study") || titleTopic.endsWith("Survey")
+        ? titleTopic
+        : `${titleTopic} Study`,
     description: `Structured mixed-mode research project designed to explore respondent experiences, challenges, and actionable improvements regarding: ${cleanedTopic || prompt}.`,
     collection_mode: "both",
     default_interface: "form",
@@ -322,13 +347,19 @@ function buildDeterministicBlueprint(prompt: string): GeneratedProjectBlueprint 
 
 export async function generateResearchBlueprint(
   prompt: string
-): Promise<{ blueprint: GeneratedProjectBlueprint; simulated: boolean }> {
-  const systemPrompt = `You are a senior research methodologist inside CCR Forms.
+): Promise<{
+  blueprint: GeneratedProjectBlueprint;
+  simulated: boolean;
+  provider?: string;
+  model?: string;
+}> {
+  const systemPrompt = `You are a senior research methodologist inside CCR Forms (QuestionGenerationService).
 Design a balanced, unbiased mixed-mode research project (objectives, dimensions, conversational config, and structured form sections/questions).
 Avoid leading questions. Return ONLY valid JSON matching the requested structure.`;
 
-  const live = await callStructuredAi({
+  const live = await executeStructuredAi({
     service: "QuestionGenerationService",
+    task: "question_generation",
     systemPrompt,
     userPrompt: `Create a complete CCR Forms research project blueprint for:\n${prompt}\n\nJSON keys: title, description, collection_mode ("form_only"|"conversational_only"|"both"), default_interface ("form"|"conversational"), target_respondent_group, conversation_tone ("neutral_academic"|"warm_empathetic"|"concise_direct"|"exploratory"), max_turns (integer 4-10), completion_criteria, objectives ([{title, description}]), dimensions ([{name, description, priority, exploration_prompts}]), sections ([{title, description, questions: [{type, title, description, placeholder, required, options, validation}]}]).`,
     schema: generatedProjectBlueprintSchema,
@@ -337,17 +368,88 @@ Avoid leading questions. Return ONLY valid JSON matching the requested structure
   });
 
   if (live) {
-    return { blueprint: live.data, simulated: false };
+    return {
+      blueprint: live.data,
+      simulated: false,
+      provider: live.provider,
+      model: live.model,
+    };
   }
 
   recordAiUsage({
     service: "QuestionGenerationService",
+    task: "question_generation",
+    provider: "demo",
     model: "demo-blueprint-generator",
     promptTokens: 0,
     completionTokens: 0,
+    totalTokens: 0,
     latencyMs: 15,
     simulated: true,
+    fallbackUsed: false,
+    status: "ok",
     timestamp: new Date().toISOString(),
   });
-  return { blueprint: buildDeterministicBlueprint(prompt), simulated: true };
+  return {
+    blueprint: buildDeterministicBlueprint(prompt),
+    simulated: true,
+    provider: "demo",
+    model: "demo-blueprint-generator",
+  };
 }
+
+export async function generateAdaptiveFollowUpQuestions(params: {
+  topic: string;
+  respondentStatement: string;
+  dimensionName?: string;
+}): Promise<{
+  questions: Array<{ question: string; rationale: string; is_clarification: boolean }>;
+  simulated: boolean;
+  provider?: string;
+  model?: string;
+}> {
+  const live = await executeStructuredAi({
+    service: "QuestionGenerationService",
+    task: "question_generation",
+    systemPrompt: `Generate 2-3 neutral, non-leading adaptive follow-up questions for a research interview.
+Return ONLY JSON: { "questions": [{ "question": string, "rationale": string, "is_clarification": boolean }] }`,
+    userPrompt: JSON.stringify(params),
+    schema: followUpSuggestionsSchema,
+    temperature: 0.4,
+    maxTokens: 600,
+  });
+
+  if (live) {
+    return {
+      questions: live.data.questions,
+      simulated: false,
+      provider: live.provider,
+      model: live.model,
+    };
+  }
+
+  return {
+    questions: [
+      {
+        question:
+          "Could you walk through a recent specific example of when that happened?",
+        rationale: "Grounds general impressions in verifiable behavioural detail.",
+        is_clarification: true,
+      },
+      {
+        question:
+          "What change or support would have made the biggest difference in that situation?",
+        rationale: "Surfaces respondent-defined improvements without leading.",
+        is_clarification: false,
+      },
+    ],
+    simulated: true,
+    provider: "demo",
+    model: "demo-followup-generator",
+  };
+}
+
+export const QuestionGenerationService = {
+  generateResearchBlueprint,
+  generateAdaptiveFollowUpQuestions,
+};

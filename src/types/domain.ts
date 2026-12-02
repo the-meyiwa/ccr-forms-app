@@ -39,11 +39,34 @@ export type ProvenanceType =
   | "contradiction"
   | "uncertainty";
 
-export type InsightCategory =
-  | "reported_finding"
+export type CanonicalInsightCategory =
+  | "explicit_statement"
+  | "clarified_statement"
   | "observed_pattern"
   | "ai_interpretation"
   | "unverified_hypothesis";
+
+export type InsightCategory =
+  | CanonicalInsightCategory
+  /** @deprecated Legacy alias normalized to explicit_statement */
+  | "reported_finding";
+
+export function normalizeInsightCategory(raw: string): CanonicalInsightCategory {
+  switch (raw) {
+    case "clarified_statement":
+      return "clarified_statement";
+    case "observed_pattern":
+      return "observed_pattern";
+    case "ai_interpretation":
+      return "ai_interpretation";
+    case "unverified_hypothesis":
+      return "unverified_hypothesis";
+    case "explicit_statement":
+    case "reported_finding":
+    default:
+      return "explicit_statement";
+  }
+}
 
 export type CoverageLevel = "not_explored" | "low" | "medium" | "high";
 

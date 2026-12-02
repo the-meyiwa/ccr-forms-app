@@ -400,12 +400,16 @@ export async function POST(
 
     const recentMsgs = (
       await db.queryAll(
-        `SELECT role, content FROM conversation_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT 8`,
+        `SELECT role, content, is_clarification FROM conversation_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT 8`,
         sessionId
       )
     )
       .reverse()
-      .map((m) => ({ role: String(m.role), content: String(m.content) }));
+      .map((m) => ({
+        role: String(m.role),
+        content: String(m.content),
+        is_clarification: Boolean(m.is_clarification),
+      }));
 
     const currentCoverage = safeJsonParse<Record<string, CoverageLevel>>(
       String(sess.coverage_json ?? "{}"),

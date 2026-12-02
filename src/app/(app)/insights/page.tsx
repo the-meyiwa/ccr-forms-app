@@ -92,8 +92,11 @@ export default function InsightsHubPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge
                           variant={
+                            ins.category === "explicit_statement" ||
                             ins.category === "reported_finding"
                               ? "green"
+                              : ins.category === "clarified_statement"
+                              ? "teal"
                               : ins.category === "observed_pattern"
                               ? "blue"
                               : ins.category === "ai_interpretation"
@@ -101,7 +104,10 @@ export default function InsightsHubPage() {
                               : "neutral"
                           }
                         >
-                          {ins.category.replace(/_/g, " ")}
+                          {(ins.category === "reported_finding"
+                            ? "explicit_statement"
+                            : ins.category
+                          ).replace(/_/g, " ")}
                         </Badge>
                         <span className="text-[12px] text-[var(--text-secondary)]">
                           {ins.project_title}

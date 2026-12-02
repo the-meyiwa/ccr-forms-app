@@ -3,7 +3,7 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { getAuthSession } from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
-import { getAiConfig, getRecentAiUsage } from "@/lib/ai/provider";
+import { getAiConfig, getAiUsageSummary, getRecentAiUsage } from "@/lib/ai/provider";
 import { isSupabaseConfigured } from "@/lib/supabase/server";
 import { getCloudflareEnv } from "@/lib/cloudflare-env";
 import { safeJsonParse } from "@/lib/utils";
@@ -163,9 +163,17 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ai: {
         configured: ai.configured,
+        mode: ai.mode,
         baseUrl: ai.baseUrl,
         model: ai.model,
         timeoutMs: ai.timeoutMs,
+        maxRetries: ai.maxRetries,
+        fallbackEnabled: ai.fallbackEnabled,
+        crossValidationEnabled: ai.crossValidationEnabled,
+        providers: ai.providers,
+        routing: ai.routing,
+        errors: ai.errors,
+        warnings: ai.warnings,
       },
       supabase: {
         configured: isSupabaseConfigured(),
@@ -178,6 +186,7 @@ export async function GET(req: Request) {
         d1Active: db.driver === "d1",
         r2Active: Boolean(cfEnv?.UPLOADS),
       },
+      usageSummary: getAiUsageSummary(),
       recentUsage: getRecentAiUsage(),
     });
   }
