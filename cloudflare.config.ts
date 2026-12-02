@@ -2,7 +2,7 @@ import { bindings, defineConfig, defineWorker } from "cf/config";
 
 export default defineConfig({
   worker: defineWorker({
-    name: "ccr-forms",
+    name: "ccr-forms-app",
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-11-27",
     compatibilityFlags: ["nodejs_compat"],
@@ -47,6 +47,7 @@ export default defineConfig({
       AI_CROSS_VALIDATE_ENABLED: bindings.text("false"),
       AI_TIMEOUT_MS: bindings.text("25000"),
       AI_MAX_RETRIES: bindings.text("2"),
+      NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),
     },
   }),
 });
