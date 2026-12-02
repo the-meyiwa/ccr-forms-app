@@ -131,6 +131,12 @@ export async function POST(req: Request) {
     }
 
     if (d.action === "execute_action") {
+      if (session.workspace.role === "viewer") {
+        return NextResponse.json(
+          { error: "Viewers have read-only access and cannot apply project mutations." },
+          { status: 403 }
+        );
+      }
       const msgRow = await db.queryOne(
         `SELECT am.*, ac.workspace_id
          FROM assistant_messages am
@@ -293,6 +299,73 @@ export async function POST(req: Request) {
           projectId
         );
         resultMeta = { projectId, collection_mode: mode };
+      } else if (proposal.action_type === "update_research_config") {
+        const projectId = String(payload.project_id ?? "");
+        const full = await getFullProject(projectId, session.workspace.id);
+        if (!full) {
+          return NextResponse.json(
+            { error: "Target project not found" },
+            { status: 404 }
+          );
+        }
+        const addObjectives =
+          (payload.add_objectives as Array<{ title: string; description?: string }>) ?? [];
+        const addDimensions =
+          (payload.add_dimensions as Array<{
+            name: string;
+            description?: string;
+            priority?: "required" | "optional" | "exploratory";
+            exploration_prompts?: string[];
+          }>) ?? [];
+
+        const tsNow = nowIso();
+        const stmts: Array<{ sql: string; params: SqlParam[] }> = [];
+        let objOrder = full.objectives.length;
+        for (const obj of addObjectives) {
+          if (!obj?.title?.trim()) continue;
+          stmts.push({
+            sql: `INSERT INTO research_objectives (id, project_id, title, description, order_index, created_at)
+                  VALUES (?, ?, ?, ?, ?, ?)`,
+            params: [
+              newId(),
+              projectId,
+              obj.title.trim(),
+              obj.description?.trim() ?? "",
+              objOrder++,
+              tsNow,
+            ],
+          });
+        }
+        let dimOrder = full.dimensions.length;
+        for (const dim of addDimensions) {
+          if (!dim?.name?.trim()) continue;
+          stmts.push({
+            sql: `INSERT INTO research_dimensions (id, project_id, name, description, priority, exploration_prompts_json, order_index, created_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            params: [
+              newId(),
+              projectId,
+              dim.name.trim(),
+              dim.description?.trim() ?? "",
+              dim.priority ?? "exploratory",
+              JSON.stringify(dim.exploration_prompts ?? []),
+              dimOrder++,
+              tsNow,
+            ],
+          });
+        }
+        if (stmts.length > 0) {
+          stmts.push({
+            sql: "UPDATE projects SET updated_at = ? WHERE id = ?",
+            params: [tsNow, projectId],
+          });
+          await db.batch(stmts);
+        }
+        resultMeta = {
+          projectId,
+          addedObjectives: addObjectives.length,
+          addedDimensions: addDimensions.length,
+        };
       } else if (proposal.action_type === "generate_report") {
         const projectId = String(payload.project_id ?? "");
         const generated = await generateResearchReport({

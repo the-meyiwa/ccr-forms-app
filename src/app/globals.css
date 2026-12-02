@@ -21,6 +21,18 @@
   --accent-red: #ef4444;
   --accent-amber: #f59e0b;
   --accent-blue: #3b82f6;
+
+  /* Restrained Motion System Tokens (Section 3.2) */
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --motion-micro: 120ms;
+  --motion-button: 140ms;
+  --motion-dropdown: 175ms;
+  --motion-popover: 190ms;
+  --motion-dialog: 210ms;
+  --motion-drawer: 255ms;
+  --motion-theme: 280ms;
+  --motion-page: 195ms;
 }
 
 .dark {
@@ -54,6 +66,8 @@ html {
   background-color: var(--bg-primary);
   color: var(--text-primary);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -62,8 +76,119 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Smooth, flicker-free theme transitions applied transiently during toggle */
+html.theme-transition,
+html.theme-transition body,
+html.theme-transition aside,
+html.theme-transition header,
+html.theme-transition main,
+html.theme-transition section,
+html.theme-transition nav,
+html.theme-transition [data-surface],
+html.theme-transition input,
+html.theme-transition textarea,
+html.theme-transition select,
+html.theme-transition button {
+  transition-property: background-color, color, border-color, fill, stroke;
+  transition-duration: var(--motion-theme);
+  transition-timing-function: var(--motion-ease-out);
+}
+
+/* Intentional, restrained UI state transitions */
+@keyframes ccr-dropdown-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ccr-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ccr-toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ccr-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ccr-dropdown-enter {
+  animation: ccr-dropdown-enter var(--motion-dropdown) var(--motion-ease-out) both;
+}
+
+.ccr-dialog-enter {
+  animation: ccr-dialog-enter var(--motion-dialog) var(--motion-ease-out) both;
+}
+
+.ccr-toast-enter {
+  animation: ccr-toast-enter var(--motion-popover) var(--motion-ease-out) both;
+}
+
+.ccr-page-enter {
+  animation: ccr-page-enter var(--motion-page) var(--motion-ease-out) both;
+}
+
+.ccr-drawer-panel {
+  transition: transform var(--motion-drawer) var(--motion-ease-out);
+  will-change: transform;
+}
+
+.ccr-drawer-backdrop {
+  transition: opacity var(--motion-drawer) var(--motion-ease-out);
+  will-change: opacity;
+}
+
+/* Safe-area utilities for notched mobile devices and installed PWAs */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Accessibility: respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Subtle custom scrollbars */

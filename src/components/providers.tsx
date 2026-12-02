@@ -1,8 +1,9 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { X, CheckCircle2, AlertCircle, Info, AlertTriangle } from "lucide-react";
+import { AppUpdateManager } from "@/components/app-update-manager";
 
 type ThemePreference = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";
@@ -60,16 +61,39 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const [preference, setPreference] = useState<ThemePreference>("system");
   const [theme, setResolvedTheme] = useState<ResolvedTheme>("light");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const themeTransitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const applyTheme = useCallback((pref: ThemePreference) => {
+  const applyTheme = useCallback((pref: ThemePreference, animate = false) => {
     const prefersDark =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches;
     const resolved: ResolvedTheme =
       pref === "system" ? (prefersDark ? "dark" : "light") : pref;
     setResolvedTheme(resolved);
+
     if (typeof document !== "undefined") {
-      document.documentElement.classList.toggle("dark", resolved === "dark");
+      const root = document.documentElement;
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      if (animate && !reducedMotion) {
+        root.classList.add("theme-transition");
+        if (themeTransitionTimer.current) {
+          clearTimeout(themeTransitionTimer.current);
+        }
+        themeTransitionTimer.current = setTimeout(() => {
+          root.classList.remove("theme-transition");
+        }, 320);
+      }
+
+      root.classList.toggle("dark", resolved === "dark");
+
+      // Keep PWA/mobile browser status bar theme-color synchronized
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute("content", resolved === "dark" ? "#090909" : "#ffffff");
+      }
     }
   }, []);
 
@@ -77,18 +101,23 @@ export function Providers({ children }: { children: React.ReactNode }) {
     const stored =
       (localStorage.getItem("ccr-theme") as ThemePreference | null) ?? "system";
     setPreference(stored);
-    applyTheme(stored);
+    applyTheme(stored, false);
 
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const listener = () => {
       const current =
         (localStorage.getItem("ccr-theme") as ThemePreference | null) ?? "system";
       if (current === "system") {
-        applyTheme("system");
+        applyTheme("system", true);
       }
     };
     media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
+    return () => {
+      media.removeEventListener("change", listener);
+      if (themeTransitionTimer.current) {
+        clearTimeout(themeTransitionTimer.current);
+      }
+    };
   }, [applyTheme]);
 
   const setTheme = useCallback(
@@ -99,7 +128,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore storage errors
       }
-      applyTheme(pref);
+      applyTheme(pref, true);
     },
     [applyTheme]
   );
@@ -110,7 +139,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   const toast = useCallback((item: Omit<ToastItem, "id">) => {
     const id = Math.random().toString(36).slice(2, 10);
-    setToasts((prev) => [...prev, { ...item, id }]);
+    setToasts((prev) => [...prev.slice(-3), { ...item, id }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4200);
@@ -125,15 +154,16 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <ThemeContext.Provider value={{ theme, preference, setTheme, toggleTheme }}>
         <ToastContext.Provider value={{ toast }}>
           {children}
+          <AppUpdateManager />
           <div
             aria-live="polite"
-            className="no-print fixed bottom-4 right-4 z-[100] flex max-w-sm flex-col gap-2"
+            className="no-print fixed bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-[100] flex sm:max-w-sm flex-col gap-2 pb-safe sm:pb-0 pointer-events-none"
           >
             {toasts.map((t) => (
               <div
                 key={t.id}
                 role="status"
-                className="flex items-start gap-2.5 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[13px] shadow-sm"
+                className="ccr-toast-enter pointer-events-auto flex items-start gap-2.5 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[13px] shadow-sm"
               >
                 {t.variant === "success" && (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#22C55E]" />
@@ -158,7 +188,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={() => dismissToast(t.id)}
-                  className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
                   aria-label="Dismiss notification"
                 >
                   <X className="h-3.5 w-3.5" />

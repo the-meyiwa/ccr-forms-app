@@ -7,9 +7,26 @@ import { safeJsonParse } from "@/lib/utils";
 import { buildOpeningMessage, runInterviewTurn } from "@/lib/ai/services/interview";
 import { extractFindingsForSubmission } from "@/lib/ai/services/response-extraction";
 import { isAiConfigured } from "@/lib/ai/provider";
-import type { CoverageLevel, SessionContextItem } from "@/types/domain";
+import type {
+  CoverageLevel,
+  InterviewLifecycleState,
+  SessionContextItem,
+} from "@/types/domain";
 
 const SESSION_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+// Idempotency cache for clientMessageKey retries during transient network drops
+const processedMessageKeys = new Map<
+  string,
+  { createdAt: number; payload: Record<string, unknown> }
+>();
+
+function pruneMessageKeys() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [k, v] of processedMessageKeys.entries()) {
+    if (v.createdAt < cutoff) processedMessageKeys.delete(k);
+  }
+}
 
 export async function GET(
   req: Request,
@@ -42,7 +59,11 @@ export async function GET(
   }
 
   const lastActive = new Date(String(sess.last_active_at)).getTime();
-  if (sess.status === "active" && Date.now() - lastActive > SESSION_EXPIRY_MS) {
+  const rawStatus = String(sess.status);
+  if (
+    (rawStatus === "active" || rawStatus === "awaiting_response" || rawStatus === "interrupted") &&
+    Date.now() - lastActive > SESSION_EXPIRY_MS
+  ) {
     await db.execute(
       "UPDATE collection_sessions SET status = 'expired' WHERE id = ?",
       String(sess.id)
@@ -64,12 +85,18 @@ export async function GET(
     String(sess.id)
   );
 
+  const respondentTurnCount = messages.filter((m) => String(m.role) === "respondent").length;
+  const aiTurnCount = messages.filter((m) => String(m.role) === "assistant").length;
+
   return NextResponse.json({
     sessionToken: token,
     sessionId: String(sess.id),
     respondentCode: String(sess.anonymous_code),
-    status: String(sess.status),
-    turnCount: Number(sess.turn_count),
+    status: rawStatus === "completed" ? "completed" : rawStatus === "interrupted" ? "interrupted" : "active",
+    lifecycleState: (rawStatus as InterviewLifecycleState) || "awaiting_response",
+    turnCount: respondentTurnCount,
+    respondentTurnCount,
+    aiTurnCount,
     maxTurns: full.settings.max_turns,
     coverage: safeJsonParse<Record<string, CoverageLevel>>(
       String(sess.coverage_json ?? "{}"),
@@ -98,9 +125,18 @@ const bodySchema = z.discriminatedUnion("action", [
     action: z.literal("message"),
     sessionToken: z.string().min(8),
     content: z.string().min(1).max(4000),
+    clientMessageKey: z.string().max(100).optional(),
   }),
   z.object({
     action: z.literal("conclude"),
+    sessionToken: z.string().min(8),
+  }),
+  z.object({
+    action: z.literal("interrupt"),
+    sessionToken: z.string().min(8),
+  }),
+  z.object({
+    action: z.literal("resume"),
     sessionToken: z.string().min(8),
   }),
 ]);
@@ -130,6 +166,10 @@ async function finalizeConversationSubmission(params: {
   );
 
   await db.batch([
+    {
+      sql: `UPDATE collection_sessions SET status = 'completing', last_active_at = ? WHERE id = ?`,
+      params: [ts, params.sessionId],
+    },
     {
       sql: `INSERT INTO submissions (
               id, project_id, workspace_id, respondent_id, session_id, collection_mode,
@@ -179,7 +219,7 @@ async function finalizeConversationSubmission(params: {
   try {
     await extractFindingsForSubmission(subId);
   } catch {
-    // Raw transcript and submission remain intact
+    // Raw transcript and submission remain intact; processing stays pending/failed for safe retry
   }
 
   return subId;
@@ -270,7 +310,7 @@ export async function POST(
         },
         {
           sql: `INSERT INTO collection_sessions (id, project_id, workspace_id, respondent_id, session_token, mode, status, turn_count, coverage_json, started_at, last_active_at)
-                VALUES (?, ?, ?, ?, ?, 'conversational', 'active', 0, ?, ?, ?)`,
+                VALUES (?, ?, ?, ?, ?, 'conversational', 'awaiting_response', 0, ?, ?, ?)`,
           params: [
             sessionId,
             full.project.id,
@@ -295,7 +335,10 @@ export async function POST(
           sessionId,
           respondentCode: anonCode,
           status: "active",
+          lifecycleState: "awaiting_response" as InterviewLifecycleState,
           turnCount: 0,
+          respondentTurnCount: 0,
+          aiTurnCount: 1,
           maxTurns: full.settings.max_turns,
           coverage: initialCoverage,
           aiConfigured: await isAiConfigured(),
@@ -325,14 +368,53 @@ export async function POST(
     if (!sess) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
-    if (sess.status !== "active") {
+
+    const sessionId = String(sess.id);
+    const currentStatus = String(sess.status);
+
+    // Pause/Exit without misleadingly marking completed
+    if (data.action === "interrupt") {
+      if (currentStatus === "completed") {
+        return NextResponse.json({ ok: true, status: "completed", lifecycleState: "completed" });
+      }
+      await db.execute(
+        "UPDATE collection_sessions SET status = 'interrupted', last_active_at = ? WHERE id = ?",
+        nowIso(),
+        sessionId
+      );
+      return NextResponse.json({
+        ok: true,
+        status: "interrupted",
+        lifecycleState: "interrupted" as InterviewLifecycleState,
+        respondentCode: String(sess.anonymous_code),
+      });
+    }
+
+    if (data.action === "resume") {
+      if (currentStatus === "completed" || currentStatus === "expired") {
+        return NextResponse.json(
+          { error: "This interview session is already closed.", status: currentStatus },
+          { status: 400 }
+        );
+      }
+      await db.execute(
+        "UPDATE collection_sessions SET status = 'awaiting_response', last_active_at = ? WHERE id = ?",
+        nowIso(),
+        sessionId
+      );
+      return NextResponse.json({
+        ok: true,
+        status: "active",
+        lifecycleState: "awaiting_response" as InterviewLifecycleState,
+      });
+    }
+
+    if (currentStatus === "completed" || currentStatus === "expired") {
       return NextResponse.json(
-        { error: "This interview session is already closed.", status: sess.status },
+        { error: "This interview session is already closed.", status: currentStatus },
         { status: 400 }
       );
     }
-
-    const sessionId = String(sess.id);
 
     if (data.action === "conclude") {
       const subId = await finalizeConversationSubmission({
@@ -347,10 +429,21 @@ export async function POST(
       return NextResponse.json({
         ok: true,
         status: "completed",
+        lifecycleState: "completed" as InterviewLifecycleState,
         submissionId: subId,
         respondentCode: String(sess.anonymous_code),
         confirmationMessage: full.settings.confirmation_message,
       });
+    }
+
+    // Idempotency guard for message retries on flaky mobile networks
+    if (data.clientMessageKey) {
+      pruneMessageKeys();
+      const cacheKey = `${sessionId}:${data.clientMessageKey}`;
+      const cached = processedMessageKeys.get(cacheKey);
+      if (cached) {
+        return NextResponse.json({ ...cached.payload, duplicatePrevented: true });
+      }
     }
 
     const cleanText = data.content.trim();
@@ -361,10 +454,23 @@ export async function POST(
       );
     }
 
+    // Count respondent turns and AI turns separately from the transcript
+    const turnCounts = await db.queryAll(
+      "SELECT role, COUNT(*) as c FROM conversation_messages WHERE session_id = ? GROUP BY role",
+      sessionId
+    );
+    const prevRespondentTurns = Number(
+      turnCounts.find((r) => String(r.role) === "respondent")?.c ?? sess.turn_count ?? 0
+    );
+    const prevAiTurns = Number(
+      turnCounts.find((r) => String(r.role) === "assistant")?.c ?? 1
+    );
+
     const respMsgId = newId();
     const ts = nowIso();
-    const nextTurnCount = Number(sess.turn_count) + 1;
+    const nextRespondentTurnCount = prevRespondentTurns + 1;
 
+    // 1. Persist respondent message immutably & transition lifecycle to evaluating_response
     await db.batch([
       {
         sql: `INSERT INTO conversation_messages (id, session_id, role, content, is_clarification, created_at)
@@ -372,8 +478,8 @@ export async function POST(
         params: [respMsgId, sessionId, cleanText, ts],
       },
       {
-        sql: `UPDATE collection_sessions SET turn_count = ?, last_active_at = ? WHERE id = ?`,
-        params: [nextTurnCount, ts, sessionId],
+        sql: `UPDATE collection_sessions SET status = 'evaluating_response', turn_count = ?, last_active_at = ? WHERE id = ?`,
+        params: [nextRespondentTurnCount, ts, sessionId],
       },
     ]);
 
@@ -416,6 +522,7 @@ export async function POST(
       {}
     );
 
+    // 2. Process final/next response and evaluate completion cleanly
     const turnResult = await runInterviewTurn({
       projectTitle: full.project.title,
       projectDescription: full.project.description,
@@ -426,13 +533,19 @@ export async function POST(
       currentCoverage,
       recentMessages: recentMsgs,
       latestRespondentMessage: cleanText,
-      turnCount: nextTurnCount,
+      respondentTurnCount: nextRespondentTurnCount,
+      aiTurnCount: prevAiTurns,
     });
 
     const aiMsgId = newId();
     const aiTs = nowIso();
     const mergedCoverage = { ...currentCoverage, ...turnResult.coverage_updates };
+    const nextAiTurnCount = prevAiTurns + 1;
+    const nextLifecycle: InterviewLifecycleState = turnResult.should_conclude
+      ? "completing"
+      : "awaiting_response";
 
+    // 3. Persist AI message, grounded context additions, and coverage updates
     const afterStmts: Array<{ sql: string; params: SqlParam[] }> = [
       {
         sql: `INSERT INTO conversation_messages (id, session_id, role, content, dimension_id, is_clarification, created_at)
@@ -465,13 +578,14 @@ export async function POST(
         ] as SqlParam[],
       })),
       {
-        sql: `UPDATE collection_sessions SET coverage_json = ?, last_active_at = ? WHERE id = ?`,
-        params: [JSON.stringify(mergedCoverage), aiTs, sessionId],
+        sql: `UPDATE collection_sessions SET status = ?, coverage_json = ?, last_active_at = ? WHERE id = ?`,
+        params: [nextLifecycle, JSON.stringify(mergedCoverage), aiTs, sessionId],
       },
     ];
 
     await db.batch(afterStmts);
 
+    // 4. Finalize submission only AFTER final message & context are persisted with NO unanswered question
     let submissionId: string | null = null;
     if (turnResult.should_conclude) {
       submissionId = await finalizeConversationSubmission({
@@ -486,7 +600,7 @@ export async function POST(
       });
     }
 
-    return NextResponse.json({
+    const responsePayload = {
       respondentMessage: {
         id: respMsgId,
         role: "respondent",
@@ -502,16 +616,29 @@ export async function POST(
         created_at: aiTs,
       },
       coverage: mergedCoverage,
-      turnCount: nextTurnCount,
+      turnCount: nextRespondentTurnCount,
+      respondentTurnCount: nextRespondentTurnCount,
+      aiTurnCount: nextAiTurnCount,
       maxTurns: full.settings.max_turns,
       status: turnResult.should_conclude ? "completed" : "active",
+      lifecycleState: turnResult.should_conclude ? "completed" : "awaiting_response",
+      decision: turnResult.decision,
       submissionId,
       respondentCode: String(sess.anonymous_code),
       confirmationMessage: turnResult.should_conclude
         ? full.settings.confirmation_message
         : undefined,
       simulated: turnResult.simulated,
-    });
+    };
+
+    if (data.clientMessageKey) {
+      processedMessageKeys.set(`${sessionId}:${data.clientMessageKey}`, {
+        createdAt: Date.now(),
+        payload: responsePayload,
+      });
+    }
+
+    return NextResponse.json(responsePayload);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Conversation error" },

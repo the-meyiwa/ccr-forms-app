@@ -5,6 +5,7 @@ import { getDb, newId, nowIso } from "@/lib/db/sqlite";
 import { getFullProject } from "@/lib/db/projects";
 import {
   computeDescriptiveStats,
+  computeResearchCoverageAndComparison,
   runProjectIntelligencePipeline,
 } from "@/lib/ai/services/analysis-and-reports";
 import { safeJsonParse } from "@/lib/utils";
@@ -86,13 +87,37 @@ export async function GET(
     created_at: String(i.created_at),
   }));
 
-  const stats = await computeDescriptiveStats(id);
+  const [stats, coverageAndComparison, lastAudit] = await Promise.all([
+    computeDescriptiveStats(id),
+    computeResearchCoverageAndComparison(id),
+    db.queryOne(
+      `SELECT metadata_json, created_at FROM audit_logs
+       WHERE workspace_id = ? AND entity_id = ? AND action = 'insights.processed'
+       ORDER BY created_at DESC LIMIT 1`,
+      session.workspace.id,
+      id
+    ),
+  ]);
+
+  const lastProcessedMeta = lastAudit
+    ? {
+        ...safeJsonParse<Record<string, unknown>>(
+          String(lastAudit.metadata_json ?? "{}"),
+          {}
+        ),
+        processedAt: String(lastAudit.created_at),
+      }
+    : null;
 
   return NextResponse.json({
     aiConfigured: await isAiConfigured(),
     stats,
     themes,
     insights,
+    researchCoverage: coverageAndComparison.dimensionCoverage,
+    emergentThemes: coverageAndComparison.emergentThemes,
+    crossRespondent: coverageAndComparison.crossRespondent,
+    lastProcessedMeta,
   });
 }
 
@@ -167,6 +192,9 @@ export async function PATCH(
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.workspace.role === "viewer") {
+    return NextResponse.json({ error: "Viewers have read-only access." }, { status: 403 });
   }
   const { id } = await context.params;
   const full = await getFullProject(id, session.workspace.id);

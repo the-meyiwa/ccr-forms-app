@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState, useMemo, useRef } from "react";
-import { CheckCircle2, Star, Upload, ArrowRight, ArrowLeft, AlertCircle } from "lucide-react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
+import { CheckCircle2, Star, Upload, ArrowRight, ArrowLeft, AlertCircle, WifiOff, ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea, Select } from "@/components/ui/form-controls";
+import { registerActiveWork } from "@/lib/active-work";
 import {
   computeVisibility,
   getNextSectionIndex,
@@ -48,6 +49,7 @@ export function TraditionalFormRunner({
   isPreview = false,
   onComplete,
 }: TraditionalFormRunnerProps) {
+  const draftStorageKey = `ccr-form-draft-${slug}`;
   const startedAtRef = useRef<number>(Date.now());
   const submissionKeyRef = useRef<string>(
     `sub-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -63,10 +65,61 @@ export function TraditionalFormRunner({
   const [uploadingQ, setUploadingQ] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+  const [showReview, setShowReview] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
   const [completedInfo, setCompletedInfo] = useState<{
     message: string;
     code?: string;
   } | null>(null);
+
+  // Restore saved local draft on mount (non-preview mode)
+  useEffect(() => {
+    if (isPreview || typeof window === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    try {
+      const saved = localStorage.getItem(draftStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as {
+          answers?: AnswerMap;
+          submissionKey?: string;
+        };
+        if (parsed.answers && Object.keys(parsed.answers).length > 0) {
+          setAnswers(parsed.answers);
+          setDraftRestored(true);
+        }
+        if (parsed.submissionKey) {
+          submissionKeyRef.current = parsed.submissionKey;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [draftStorageKey, isPreview]);
+
+  // Autosave answers locally + register active work guard so updates never interrupt a respondent
+  useEffect(() => {
+    if (isPreview || completedInfo) return;
+    const hasAnswers = Object.keys(answers).length > 0;
+    if (!hasAnswers) return;
+    try {
+      localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({ answers, submissionKey: submissionKeyRef.current })
+      );
+    } catch {
+      // ignore
+    }
+    return registerActiveWork(`form:${slug}`);
+  }, [answers, completedInfo, draftStorageKey, isPreview, slug]);
 
   const { visibleQuestionIds } = useMemo(
     () => computeVisibility(questions, conditionalRules, answers),
@@ -195,6 +248,11 @@ export function TraditionalFormRunner({
         message: data.confirmationMessage ?? confirmationMessage,
         code: data.respondentCode,
       });
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
       onComplete?.(data.submissionId);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Could not submit form.");
@@ -599,6 +657,51 @@ export function TraditionalFormRunner({
               <span>{consentText}</span>
             </label>
           )}
+
+          {/* Review answers before submitting (Section 12) */}
+          <div className="border-t border-[var(--border-subtle)] pt-3">
+            <button
+              type="button"
+              onClick={() => setShowReview((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <ClipboardList className="h-3.5 w-3.5 text-[#14B8A6]" />
+              {showReview ? "Hide answer review" : "Review your answers before submitting"}
+            </button>
+            {showReview && (
+              <div className="mt-2.5 space-y-2 rounded border border-[var(--border-primary)] bg-[var(--bg-secondary)]/40 p-3 text-[12px]">
+                {questions
+                  .filter((q) => visibleQuestionIds.has(q.id) && q.type !== "statement")
+                  .map((q) => {
+                    const v = answers[q.id];
+                    const formatted = Array.isArray(v)
+                      ? v.join(", ")
+                      : v !== undefined && v !== null && String(v).trim() !== ""
+                      ? String(v)
+                      : "Not answered";
+                    return (
+                      <div key={q.id} className="border-b border-[var(--border-subtle)] pb-1.5 last:border-b-0 last:pb-0">
+                        <div className="font-medium text-[var(--text-primary)]">{q.title}</div>
+                        <div className="text-[var(--text-secondary)] break-words">{formatted}</div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!isOnline && (
+        <div className="flex items-center gap-2 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+          <WifiOff className="h-4 w-4 text-[#F59E0B] shrink-0" />
+          <span>You are offline. Your draft answers are saved on this device — submit once reconnected.</span>
+        </div>
+      )}
+
+      {draftRestored && isOnline && (
+        <div className="text-[11px] text-[var(--text-muted)]">
+          Draft answers restored automatically from this device.
         </div>
       )}
 

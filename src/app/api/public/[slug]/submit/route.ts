@@ -56,6 +56,24 @@ export async function POST(
           confirmationMessage: full.settings.confirmation_message,
         });
       }
+      // Also check durable audit_logs so idempotency survives server restarts / stateless Workers
+      const dbCheck = await getDb();
+      const priorAudit = await dbCheck.queryOne<{ entity_id: string }>(
+        `SELECT entity_id FROM audit_logs
+         WHERE workspace_id = ? AND action = 'submission.received' AND metadata_json LIKE ?
+         ORDER BY created_at DESC LIMIT 1`,
+        full.project.workspace_id,
+        `%${data.clientSubmissionKey}%`
+      );
+      if (priorAudit?.entity_id) {
+        recentSubmissionKeys.set(data.clientSubmissionKey, String(priorAudit.entity_id));
+        return NextResponse.json({
+          ok: true,
+          duplicatePrevented: true,
+          submissionId: String(priorAudit.entity_id),
+          confirmationMessage: full.settings.confirmation_message,
+        });
+      }
     }
 
     if (full.settings.access_code && data.accessCode !== full.settings.access_code) {
@@ -199,7 +217,12 @@ export async function POST(
       action: "submission.received",
       entityType: "submission",
       entityId: submissionId,
-      metadata: { mode: "form", project: full.project.title, respondent: anonCode },
+      metadata: {
+        mode: "form",
+        project: full.project.title,
+        respondent: anonCode,
+        ...(data.clientSubmissionKey ? { clientSubmissionKey: data.clientSubmissionKey } : {}),
+      },
     });
 
     // Run extraction safely so a failed AI call never fails the saved submission

@@ -1,4 +1,4 @@
-import type { AiProviderId } from "../config";
+import type { AiProviderId, ReasoningEffort } from "../config";
 
 export interface AiCompletionRequest {
   systemPrompt: string;
@@ -10,6 +10,7 @@ export interface AiCompletionRequest {
   maxTokens?: number;
   timeoutMs: number;
   jsonMode?: boolean;
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface AiCompletionResponse {
@@ -18,6 +19,7 @@ export interface AiCompletionResponse {
   model: string;
   promptTokens: number;
   completionTokens: number;
+  cachedTokens: number;
   totalTokens: number;
   latencyMs: number;
   finishReason?: string;
@@ -25,6 +27,7 @@ export interface AiCompletionResponse {
 
 export type AiErrorCode =
   | "AUTH_ERROR"
+  | "MODEL_UNAVAILABLE"
   | "RATE_LIMITED"
   | "TIMEOUT"
   | "NETWORK_ERROR"

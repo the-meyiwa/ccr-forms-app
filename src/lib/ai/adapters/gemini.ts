@@ -1,3 +1,4 @@
+import { resolveSupportedReasoning } from "../config";
 import {
   AiProviderError,
   sanitizeErrorMessage,
@@ -15,6 +16,7 @@ interface GeminiApiResponse {
   }>;
   usageMetadata?: {
     promptTokenCount?: number;
+    cachedContentTokenCount?: number;
     candidatesTokenCount?: number;
     totalTokenCount?: number;
   };
@@ -22,6 +24,39 @@ interface GeminiApiResponse {
     code?: number;
     message?: string;
     status?: string;
+  };
+}
+
+function buildGeminiBody(
+  req: AiCompletionRequest,
+  includeReasoning: boolean
+): Record<string, unknown> {
+  const supportedEffort = includeReasoning
+    ? resolveSupportedReasoning("gemini", req.model, req.reasoningEffort)
+    : undefined;
+
+  const thinkingConfig = supportedEffort
+    ? {
+        thinkingBudget: supportedEffort === "high" ? 2048 : 1024,
+      }
+    : undefined;
+
+  return {
+    systemInstruction: {
+      parts: [{ text: req.systemPrompt }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: req.userPrompt }],
+      },
+    ],
+    generationConfig: {
+      temperature: req.temperature ?? 0.35,
+      maxOutputTokens: req.maxTokens ?? 1600,
+      ...(req.jsonMode ? { responseMimeType: "application/json" } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+    },
   };
 }
 
@@ -45,33 +80,24 @@ export const geminiAdapter: AiProviderAdapter = {
     try {
       const url = `${req.baseUrl}/models/${encodeURIComponent(req.model)}:generateContent`;
 
-      const body: Record<string, unknown> = {
-        systemInstruction: {
-          parts: [{ text: req.systemPrompt }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: req.userPrompt }],
+      const sendRequest = async (includeReasoning: boolean) =>
+        fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            // Pass key via header so it never appears in URL logs
+            "x-goog-api-key": req.apiKey,
           },
-        ],
-        generationConfig: {
-          temperature: req.temperature ?? 0.35,
-          maxOutputTokens: req.maxTokens ?? 1600,
-          ...(req.jsonMode ? { responseMimeType: "application/json" } : {}),
-        },
-      };
+          signal: controller.signal,
+          body: JSON.stringify(buildGeminiBody(req, includeReasoning)),
+        });
 
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          // Pass key via header so it never appears in URL logs
-          "x-goog-api-key": req.apiKey,
-        },
-        signal: controller.signal,
-        body: JSON.stringify(body),
-      });
+      let res = await sendRequest(true);
+
+      // If endpoint rejects optional thinkingConfig with 400, retry once without reasoning parameter
+      if (res.status === 400 && req.reasoningEffort) {
+        res = await sendRequest(false);
+      }
 
       clearTimeout(timer);
 
@@ -95,6 +121,15 @@ export const geminiAdapter: AiProviderAdapter = {
             code: "AUTH_ERROR",
             status: res.status,
             message: errDetail,
+            retryable: false,
+          });
+        }
+        if (res.status === 404) {
+          throw new AiProviderError({
+            provider: "gemini",
+            code: "MODEL_UNAVAILABLE",
+            status: res.status,
+            message: `Model "${req.model}" is unavailable on Gemini endpoint (${errDetail}).`,
             retryable: false,
           });
         }
@@ -134,6 +169,7 @@ export const geminiAdapter: AiProviderAdapter = {
       }
 
       const promptTokens = json.usageMetadata?.promptTokenCount ?? 0;
+      const cachedTokens = json.usageMetadata?.cachedContentTokenCount ?? 0;
       const completionTokens = json.usageMetadata?.candidatesTokenCount ?? 0;
       const totalTokens =
         json.usageMetadata?.totalTokenCount ?? promptTokens + completionTokens;
@@ -144,6 +180,7 @@ export const geminiAdapter: AiProviderAdapter = {
         model: req.model,
         promptTokens,
         completionTokens,
+        cachedTokens,
         totalTokens,
         latencyMs: Date.now() - started,
         finishReason: candidate?.finishReason,

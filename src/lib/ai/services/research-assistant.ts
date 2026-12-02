@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db/sqlite";
 import { getFullProject } from "@/lib/db/projects";
 import { executeStructuredAi, recordAiUsage } from "../provider";
 import { generateResearchBlueprint } from "./question-generation";
+import { computeResearchCoverageAndComparison } from "./analysis-and-reports";
 import { normalizeInsightCategory, type AssistantActionProposal } from "@/types/domain";
 
 const assistantReplySchema = z.object({
@@ -107,6 +108,14 @@ export async function runResearchAssistantTurn(params: {
       pid
     );
 
+    const [coverageSummary, recentReports] = await Promise.all([
+      computeResearchCoverageAndComparison(pid),
+      db.queryAll(
+        "SELECT id, title, status, version, created_at FROM reports WHERE project_id = ? ORDER BY version DESC LIMIT 5",
+        pid
+      ),
+    ]);
+
     projectStats = {
       project: {
         id: pid,
@@ -132,6 +141,9 @@ export async function runResearchAssistantTurn(params: {
         ...i,
         category: normalizeInsightCategory(String(i.category)),
       })),
+      research_coverage: coverageSummary.dimensionCoverage,
+      emergent_themes: coverageSummary.emergentThemes,
+      previous_reports: recentReports,
       verbatim_evidence: evidenceSamples,
       conversational_context_provenance: clarifiedContext.map((c) => ({
         respondent_code: String(c.anonymous_code),
@@ -185,9 +197,11 @@ Rules:
    - AI-generated interpretations
    - Unverified hypotheses
 3. Never fabricate respondent counts, statistics, or quotes.
-4. Propose typed, validated application actions only when helpful (NEVER publish without explicit user confirmation):
+4. Provide actionable research recommendations backed by evidence when relevant: identify underexplored dimensions from research_coverage, unexpected emergent_themes, potential sources of bias/leading wording, contradictions in conversational_context_provenance, and where additional respondents or follow-up questions would strengthen the dataset.
+5. Propose typed, validated application actions ONLY when helpful (NEVER publish or mutate without explicit user confirmation):
    * "add_questions": payload { project_id, questions: [{ type, title, description, required, options }] }
    * "update_collection_mode": payload { project_id, collection_mode: "form_only"|"conversational_only"|"both", default_interface: "form"|"conversational" }
+   * "update_research_config": payload { project_id, add_objectives?: [{ title, description }], add_dimensions?: [{ name, description, priority: "required"|"optional"|"exploratory", exploration_prompts?: string[] }] }
    * "generate_report": payload { project_id }
 Return ONLY JSON: { "reply": string, "proposed_action": { "action_type": ..., "summary": ..., "payload": ... } | null }`,
     userPrompt: JSON.stringify({

@@ -146,9 +146,28 @@ export async function generateProjectInsights(params: {
     clarified_interview_details: (params.clarifiedContextQuotes ?? []).slice(0, 20),
   };
 
+  const contradictionCount = params.findings.filter(
+    (f) => f.finding_type === "contradiction"
+  ).length;
+  const shouldEscalate =
+    contradictionCount >= 2 ||
+    (params.themes.length >= 4 && params.totalRespondents >= 6);
+
   const live = await executeStructuredAi({
     service: "InsightGenerationService",
     task: "insight_generation",
+    escalation: shouldEscalate
+      ? {
+          reason:
+            contradictionCount >= 2
+              ? "significant_contradictions"
+              : "multi_dimension_complexity",
+          detail:
+            contradictionCount >= 2
+              ? `${contradictionCount} contradictions detected across submissions`
+              : `${params.themes.length} interacting themes across n=${params.totalRespondents}`,
+        }
+      : undefined,
     systemPrompt: `You are CCR Forms' InsightGenerationService.
 Produce strictly evidence-grounded research insights separated into FIVE epistemic categories:
 1. "explicit_statement": Direct facts or experiences explicitly stated verbatim by respondents.

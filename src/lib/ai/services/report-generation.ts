@@ -58,9 +58,22 @@ export async function generateResearchReportWithStats(params: {
     params.projectId
   );
 
+  const justifyAdvancedReasoning =
+    (params.stats.formSubmissions > 0 &&
+      params.stats.conversationalSubmissions > 0 &&
+      params.stats.totalSubmissions >= 5) ||
+    themes.length >= 5;
+
   const live = await executeStructuredAi({
     service: "ReportGenerationService",
     task: "report_generation",
+    escalation: justifyAdvancedReasoning
+      ? {
+          reason: "deep_reasoning_required",
+          detail: `Multi-mode or multi-theme report synthesis (n=${params.stats.totalSubmissions}, themes=${themes.length})`,
+          reasoningEffort: "high",
+        }
+      : undefined,
     systemPrompt: `You are CCR Forms' ReportGenerationService.
 Generate a rigorous 13-section CCR Forms Research Report as JSON: { "title": string, "sections": [{ "key": string, "title": string, "content": string }] }.
 Sections MUST be in this exact order:

@@ -38,6 +38,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Switch, Textarea } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
 import { BrandLogo } from "@/components/brand-logo";
+import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
 import type { CollectionMode, DefaultInterface, User, Workspace } from "@/types/domain";
 
 interface AppShellProps {
@@ -84,6 +85,8 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileMounted, setMobileMounted] = useState(false);
+  const [mobileVisible, setMobileVisible] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
 
   // Workspace switcher + create workspace modal
@@ -94,16 +97,73 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
   const [wsDesc, setWsDesc] = useState("");
   const [wsPublic, setWsPublic] = useState(true);
   const [creatingWs, setCreatingWs] = useState(false);
-  const wsDropdownRef = useRef<HTMLDivElement>(null);
+  const wsDesktopRef = useRef<HTMLDivElement>(null);
+  const wsMobileRef = useRef<HTMLDivElement>(null);
+
+  // Smooth mobile drawer mount/exit lifecycle (255ms)
+  useEffect(() => {
+    if (mobileOpen) {
+      setMobileMounted(true);
+      const raf = requestAnimationFrame(() => setMobileVisible(true));
+      return () => cancelAnimationFrame(raf);
+    } else {
+      setMobileVisible(false);
+      const timer = setTimeout(() => setMobileMounted(false), 265);
+      return () => clearTimeout(timer);
+    }
+  }, [mobileOpen]);
+
+  // Prevent background scrolling & preserve scroll position when mobile drawer is open
+  useEffect(() => {
+    if (!mobileMounted) return;
+    const scrollY = window.scrollY;
+    const prevOverflow = document.body.style.overflow;
+    const prevPosition = document.body.style.position;
+    const prevTop = document.body.style.top;
+    const prevWidth = document.body.style.width;
+
+    document.body.style.overflow = "hidden";
+    document.body.style.position = "fixed";
+    document.body.style.top = `-${scrollY}px`;
+    document.body.style.width = "100%";
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      document.body.style.position = prevPosition;
+      document.body.style.top = prevTop;
+      document.body.style.width = prevWidth;
+      window.scrollTo(0, scrollY);
+    };
+  }, [mobileMounted]);
 
   useEffect(() => {
-    function handleOutside(e: MouseEvent) {
-      if (wsDropdownRef.current && !wsDropdownRef.current.contains(e.target as Node)) {
+    function handleOutside(e: MouseEvent | TouchEvent) {
+      const target = e.target as Node;
+      const inDesktop = wsDesktopRef.current?.contains(target);
+      const inMobile = wsMobileRef.current?.contains(target);
+      if (!inDesktop && !inMobile) {
         setWsMenuOpen(false);
       }
     }
-    if (wsMenuOpen) document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setWsMenuOpen(false);
+    }
+    if (wsMenuOpen) {
+      document.addEventListener("mousedown", handleOutside);
+      document.addEventListener("touchstart", handleOutside, { passive: true });
+      window.addEventListener("keydown", handleKey);
+    }
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
   }, [wsMenuOpen]);
 
   const [newTitle, setNewTitle] = useState("");
@@ -281,12 +341,17 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
 
       {/* Multi-Workspace Switcher */}
       {(!collapsed || isMobile) && (
-        <div className="relative border-b border-[var(--border-subtle)] px-2.5 py-2" ref={isMobile ? undefined : wsDropdownRef}>
+        <div
+          className="relative border-b border-[var(--border-subtle)] px-2.5 py-2"
+          ref={isMobile ? wsMobileRef : wsDesktopRef}
+        >
           <button
             type="button"
             onClick={() => setWsMenuOpen((o) => !o)}
             disabled={switchingWs}
-            className="flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            aria-expanded={wsMenuOpen}
+            aria-haspopup="menu"
+            className="flex w-full min-h-[38px] items-center justify-between gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors duration-[140ms] cursor-pointer"
             aria-label="Switch workspace"
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -305,7 +370,10 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
           </button>
 
           {wsMenuOpen && (
-            <div className="absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-50 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-md py-1">
+            <div
+              role="menu"
+              className="ccr-dropdown-enter absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-50 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-md py-1"
+            >
               <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 Switch Workspace
               </div>
@@ -421,7 +489,12 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
       </nav>
 
       {/* Bottom Navigation */}
-      <div className="border-t border-[var(--border-primary)] p-2 space-y-0.5">
+      <div className="border-t border-[var(--border-primary)] p-2 space-y-1">
+        {(!collapsed || isMobile) && (
+          <div className="pb-1">
+            <PwaInstallPrompt compact />
+          </div>
+        )}
         <Link
           href="/settings"
           onClick={() => isMobile && setMobileOpen(false)}
@@ -520,14 +593,27 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
         {sidebarContent(false)}
       </aside>
 
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div className="no-print fixed inset-0 z-50 md:hidden">
+      {/* Mobile Navigation Drawer — smooth 255ms slide + independent backdrop fade */}
+      {mobileMounted && (
+        <div
+          className="no-print fixed inset-0 z-50 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation"
+        >
           <div
-            className="fixed inset-0 bg-black/50"
+            className={cn(
+              "ccr-drawer-backdrop fixed inset-0 bg-black/50",
+              mobileVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+            )}
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="fixed inset-y-0 left-0 w-64 border-r border-[var(--border-primary)]">
+          <aside
+            className={cn(
+              "ccr-drawer-panel fixed inset-y-0 left-0 w-[min(82vw,280px)] border-r border-[var(--border-primary)] bg-[var(--bg-sidebar)] shadow-xl pb-safe",
+              mobileVisible ? "translate-x-0" : "-translate-x-full"
+            )}
+          >
             {sidebarContent(true)}
           </aside>
         </div>
@@ -536,16 +622,16 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
       {/* Main Content Wrapper */}
       <div
         className={cn(
-          "flex flex-1 flex-col min-w-0 transition-[padding] duration-150",
+          "flex flex-1 flex-col min-w-0 transition-[padding] duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)]",
           collapsed ? "md:pl-[60px]" : "md:pl-[232px]"
         )}
       >
         {/* Mobile Header */}
-        <header className="no-print sticky top-0 z-20 flex h-12 items-center justify-between border-b border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 md:hidden">
+        <header className="no-print sticky top-0 z-20 flex h-12 items-center justify-between border-b border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 pt-safe md:hidden">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
             aria-label="Open menu"
           >
             <Menu className="h-4 w-4" />
@@ -557,7 +643,7 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
             <button
               type="button"
               onClick={toggleTheme}
-              className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
               aria-label="Toggle theme"
             >
               {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -570,7 +656,7 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
         </header>
 
         {/* Keying main by active workspace.id guarantees fresh workspace-scoped client state on switch */}
-        <main key={workspace.id} className="flex-1 min-w-0">
+        <main key={workspace.id} className="ccr-page-enter flex-1 min-w-0 pb-safe md:pb-0">
           {children}
         </main>
       </div>

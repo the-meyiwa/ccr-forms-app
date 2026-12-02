@@ -36,7 +36,11 @@ import {
   type CanonicalInsightCategory,
   type Theme,
 } from "@/types/domain";
-import type { DescriptiveStatBlock } from "@/lib/ai/services/analysis-and-reports";
+import type {
+  CrossRespondentComparison,
+  DescriptiveStatBlock,
+  DimensionCoverageItem,
+} from "@/lib/ai/services/analysis-and-reports";
 
 interface InsightsPayload {
   aiConfigured: boolean;
@@ -49,6 +53,22 @@ interface InsightsPayload {
   };
   themes: Theme[];
   insights: AiInsight[];
+  researchCoverage?: DimensionCoverageItem[];
+  emergentThemes?: Array<{
+    id: string;
+    name: string;
+    frequencyCount: number;
+    respondentPercentage: number;
+  }>;
+  crossRespondent?: CrossRespondentComparison;
+  lastProcessedMeta?: {
+    providers?: string[];
+    themeModel?: string | null;
+    insightModel?: string | null;
+    fallbackUsed?: boolean;
+    crossValidated?: boolean;
+    processedAt?: string;
+  } | null;
 }
 
 const EPISTEMIC_META: Record<
@@ -196,6 +216,12 @@ export function InsightsTab({ projectId }: { projectId: string }) {
           </div>
           <p className="text-[12px] text-[var(--text-secondary)]">
             Analyzes {data.stats.totalSubmissions} stored response(s) without overwriting raw data. Strictly separates reported facts from AI interpretations.
+            {data.lastProcessedMeta?.insightModel && (
+              <span className="ml-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                · Last model: {data.lastProcessedMeta.insightModel}
+                {data.lastProcessedMeta.fallbackUsed ? " (fallback)" : ""}
+              </span>
+            )}
           </p>
         </div>
         <Button
@@ -370,8 +396,10 @@ export function InsightsTab({ projectId }: { projectId: string }) {
                       {t.frequency_count === 1 && (
                         <Badge variant="amber">Low-frequency signal</Badge>
                       )}
-                      {t.dimension_name && (
+                      {t.dimension_name ? (
                         <Badge variant="neutral">{t.dimension_name}</Badge>
+                      ) : (
+                        <Badge variant="teal">Emergent pattern</Badge>
                       )}
                     </div>
                     <p className="text-[12px] text-[var(--text-secondary)]">
@@ -491,6 +519,110 @@ export function InsightsTab({ projectId }: { projectId: string }) {
           </div>
         )}
       </section>
+
+      {/* SECTION 2.5: Research Coverage & Emerging Dimensions (Section 8.2 & 8.4) */}
+      {((data.researchCoverage && data.researchCoverage.length > 0) ||
+        (data.emergentThemes && data.emergentThemes.length > 0)) && (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-[16px] font-semibold">Research Coverage & Emergent Discovery</h3>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              Tracks how thoroughly collected evidence addresses each planned research dimension while surfacing unexpected emerging themes.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {(data.researchCoverage ?? []).map((dim) => {
+              const statusMeta =
+                dim.status === "strongly_covered"
+                  ? { label: "Strongly covered", variant: "green" as const }
+                  : dim.status === "partially_covered"
+                  ? { label: "Partially covered", variant: "teal" as const }
+                  : dim.status === "underexplored"
+                  ? { label: "Underexplored", variant: "amber" as const }
+                  : { label: "Insufficient evidence", variant: "neutral" as const };
+              return (
+                <div
+                  key={dim.dimensionId}
+                  className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">{dim.name}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {dim.priority} dimension · {dim.respondentCount} respondent(s) · {dim.linkedThemes} theme(s)
+                      </div>
+                    </div>
+                    <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[var(--bg-secondary)] overflow-hidden">
+                    <div
+                      className="h-full bg-[#14B8A6] transition-[width] duration-[280ms]"
+                      style={{ width: `${dim.coveragePct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {data.emergentThemes && data.emergentThemes.length > 0 && (
+            <div className="rounded-md border border-[#14B8A6]/30 bg-[#14B8A6]/5 p-3.5 space-y-1.5">
+              <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                Unexpected / Emergent Themes ({data.emergentThemes.length})
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Discovered outside your original predefined dimensions — review to decide whether to expand the study framework.
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {data.emergentThemes.map((et) => (
+                  <Badge key={et.id} variant="teal">
+                    {et.name} ({et.frequencyCount} · {et.respondentPercentage}%)
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SECTION 2.75: Cross-Respondent Comparison (Section 8.3) */}
+      {data.crossRespondent && data.crossRespondent.themeModeComparison.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-[16px] font-semibold">Cross-Respondent Comparison</h3>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              {data.crossRespondent.methodologyNote}
+            </p>
+          </div>
+          <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead>
+                <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] text-[var(--text-secondary)]">
+                  <th className="px-4 py-2">Theme</th>
+                  <th className="px-4 py-2">Origin</th>
+                  <th className="px-4 py-2 text-right">Form Mode</th>
+                  <th className="px-4 py-2 text-right">Conversational</th>
+                  <th className="px-4 py-2 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {data.crossRespondent.themeModeComparison.map((row) => (
+                  <tr key={row.themeId}>
+                    <td className="px-4 py-2 font-medium">{row.themeName}</td>
+                    <td className="px-4 py-2">
+                      <Badge variant={row.isEmergent ? "teal" : "neutral"}>
+                        {row.isEmergent ? "Emergent" : "Planned"}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono">{row.formCount}</td>
+                    <td className="px-4 py-2 text-right font-mono">{row.conversationalCount}</td>
+                    <td className="px-4 py-2 text-right font-mono font-semibold">{row.totalCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* SECTION 3: Descriptive Statistical Summaries */}
       <section className="space-y-3">

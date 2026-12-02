@@ -1,3 +1,4 @@
+import { resolveSupportedReasoning } from "../config";
 import {
   AiProviderError,
   sanitizeErrorMessage,
@@ -15,12 +16,47 @@ interface OpenAiChatResponse {
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+    };
   };
   error?: {
     message?: string;
     type?: string;
     code?: string;
   };
+}
+
+function buildOpenAiPayload(
+  req: AiCompletionRequest,
+  includeReasoning: boolean
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    model: req.model,
+    temperature: req.temperature ?? 0.25,
+    max_tokens: req.maxTokens ?? 1600,
+    messages: [
+      { role: "system", content: req.systemPrompt },
+      { role: "user", content: req.userPrompt },
+    ],
+  };
+
+  if (req.jsonMode) {
+    payload.response_format = { type: "json_object" };
+  }
+
+  if (includeReasoning) {
+    const supportedEffort = resolveSupportedReasoning(
+      "openai",
+      req.model,
+      req.reasoningEffort
+    );
+    if (supportedEffort) {
+      payload.reasoning_effort = supportedEffort === "pro" ? "high" : supportedEffort;
+    }
+  }
+
+  return payload;
 }
 
 export const openaiAdapter: AiProviderAdapter = {
@@ -42,29 +78,21 @@ export const openaiAdapter: AiProviderAdapter = {
 
     try {
       const url = `${req.baseUrl}/chat/completions`;
-      const payload: Record<string, unknown> = {
-        model: req.model,
-        temperature: req.temperature ?? 0.25,
-        max_tokens: req.maxTokens ?? 1600,
-        messages: [
-          { role: "system", content: req.systemPrompt },
-          { role: "user", content: req.userPrompt },
-        ],
-      };
+      const sendRequest = async (includeReasoning: boolean) =>
+        fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${req.apiKey}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify(buildOpenAiPayload(req, includeReasoning)),
+        });
 
-      if (req.jsonMode) {
-        payload.response_format = { type: "json_object" };
+      let res = await sendRequest(true);
+      if (res.status === 400 && req.reasoningEffort) {
+        res = await sendRequest(false);
       }
-
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${req.apiKey}`,
-        },
-        signal: controller.signal,
-        body: JSON.stringify(payload),
-      });
 
       clearTimeout(timer);
 
@@ -88,6 +116,15 @@ export const openaiAdapter: AiProviderAdapter = {
             code: "AUTH_ERROR",
             status: res.status,
             message: errDetail,
+            retryable: false,
+          });
+        }
+        if (res.status === 404) {
+          throw new AiProviderError({
+            provider: "openai",
+            code: "MODEL_UNAVAILABLE",
+            status: res.status,
+            message: `Model "${req.model}" is unavailable on OpenAI endpoint (${errDetail}).`,
             retryable: false,
           });
         }
@@ -123,6 +160,7 @@ export const openaiAdapter: AiProviderAdapter = {
       }
 
       const promptTokens = json.usage?.prompt_tokens ?? 0;
+      const cachedTokens = json.usage?.prompt_tokens_details?.cached_tokens ?? 0;
       const completionTokens = json.usage?.completion_tokens ?? 0;
       const totalTokens =
         json.usage?.total_tokens ?? promptTokens + completionTokens;
@@ -133,6 +171,7 @@ export const openaiAdapter: AiProviderAdapter = {
         model: req.model,
         promptTokens,
         completionTokens,
+        cachedTokens,
         totalTokens,
         latencyMs: Date.now() - started,
         finishReason: choice?.finish_reason,

@@ -15,14 +15,36 @@ interface IntegrationsData {
     timeoutMs: number;
     maxRetries?: number;
     fallbackEnabled?: boolean;
+    escalationEnabled?: boolean;
     crossValidationEnabled?: boolean;
     providers?: {
-      gemini: { configured: boolean; model: string; baseUrl: string };
-      openai: { configured: boolean; model: string; baseUrl: string };
+      gemini: { configured: boolean; model: string; advancedModel?: string; baseUrl: string };
+      openai: { configured: boolean; model: string; advancedModel?: string; baseUrl: string };
     };
-    routing?: Record<string, { primary: string; fallback: string }>;
+    routing?: Record<
+      string,
+      {
+        primary: string;
+        fallback: string;
+        tier?: string;
+        defaultReasoning?: string;
+        primaryModel?: string;
+        fallbackModel?: string;
+      }
+    >;
     errors?: string[];
     warnings?: string[];
+  };
+  aiUsageSummary?: {
+    totalCalls: number;
+    liveCalls: number;
+    fallbackCalls: number;
+    escalatedCalls?: number;
+    simulatedCalls: number;
+    errorCalls: number;
+    totalTokens: number;
+    totalCachedTokens?: number;
+    totalEstimatedCostUsd?: number;
   };
   supabase: {
     configured: boolean;
@@ -33,16 +55,23 @@ interface IntegrationsData {
     r2Active: boolean;
   };
   recentUsage: Array<{
+    requestId?: string;
     service: string;
     task?: string;
     provider?: string;
     model: string;
+    tier?: string;
+    reasoningEffort?: string;
     promptTokens: number;
     completionTokens: number;
+    cachedTokens?: number;
     totalTokens?: number;
+    estimatedCostUsd?: number;
     latencyMs: number;
     simulated: boolean;
     fallbackUsed?: boolean;
+    escalated?: boolean;
+    escalationReason?: string;
     status?: string;
     timestamp: string;
   }>;
@@ -53,6 +82,7 @@ interface ConnectivityResult {
   configured: boolean;
   ok: boolean;
   model: string;
+  advancedModel?: string;
   latencyMs: number;
   tokens: number;
   error?: string;
@@ -100,6 +130,7 @@ export default function IntegrationsPage() {
 
   const gemini = data.ai.providers?.gemini;
   const openai = data.ai.providers?.openai;
+  const summary = data.aiUsageSummary;
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 space-y-6">
@@ -107,7 +138,7 @@ export default function IntegrationsPage() {
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight">Integrations</h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Server-side dual-provider AI orchestration (Gemini & OpenAI), relational database status, and runtime telemetry. API credentials never touch client code.
+            Centralized dual-provider AI orchestration (Gemini & OpenAI), model escalation policy, database status, and request telemetry.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={runConnectivityCheck} loading={testing}>
@@ -138,9 +169,9 @@ export default function IntegrationsPage() {
               key={r.provider}
               className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3 text-[12px] flex items-center justify-between gap-2"
             >
-              <div>
+              <div className="min-w-0">
                 <div className="font-semibold uppercase">{r.provider}</div>
-                <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+                <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
                   {r.model} {r.ok ? `· ${r.latencyMs}ms · ${r.tokens} tok` : `· ${r.error ?? "Failed"}`}
                 </div>
               </div>
@@ -154,9 +185,9 @@ export default function IntegrationsPage() {
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <section className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[14px] font-semibold">
-              <Cpu className="h-4 w-4 text-[#14B8A6]" /> Dual-Provider AI Layer
+              <Cpu className="h-4 w-4 text-[#14B8A6]" /> Dual-Provider Model Catalogue
             </div>
             <Badge
               variant={
@@ -183,26 +214,54 @@ export default function IntegrationsPage() {
             </Badge>
           </div>
           <p className="text-[12px] text-[var(--text-secondary)]">
-            Configure server-side <code className="font-mono">GEMINI_API_KEY</code> and{" "}
-            <code className="font-mono">OPENAI_API_KEY</code> via <code className="font-mono">.env.local</code> or Cloudflare Worker Secrets. Task routing defaults to Gemini for conversational interviewing and OpenAI for structured analysis & reporting.
+            Configured server-side via <code className="font-mono">GEMINI_API_KEY</code> and{" "}
+            <code className="font-mono">OPENAI_API_KEY</code>. Conversational interviewing routes to Gemini; structured extraction, synthesis, and assistant tasks route to OpenAI with controlled advanced-model escalation.
           </p>
-          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 p-3 font-mono text-[11px] space-y-1 text-[var(--text-secondary)]">
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 p-3 font-mono text-[11px] space-y-1.5 text-[var(--text-secondary)]">
             <div>
-              Gemini: {gemini?.configured ? "Configured" : "Not configured"} · {gemini?.model ?? "gemini-3.5-flash-lite"}
+              Gemini ({gemini?.configured ? "Configured" : "Not set"}):{" "}
+              <span className="text-[var(--text-primary)]">{gemini?.model}</span> · adv:{" "}
+              <span className="text-[var(--text-primary)]">{gemini?.advancedModel}</span>
             </div>
             <div>
-              OpenAI: {openai?.configured ? "Configured" : "Not configured"} · {openai?.model ?? "gpt-4o-mini"}
+              OpenAI ({openai?.configured ? "Configured" : "Not set"}):{" "}
+              <span className="text-[var(--text-primary)]">{openai?.model}</span> · adv:{" "}
+              <span className="text-[var(--text-primary)]">{openai?.advancedModel}</span>
             </div>
             <div>
-              Fallback: {data.ai.fallbackEnabled ? "Enabled" : "Disabled"} · Timeout: {data.ai.timeoutMs}ms · Retries: {data.ai.maxRetries ?? 2}
+              Fallback: {data.ai.fallbackEnabled ? "Enabled" : "Disabled"} · Escalation:{" "}
+              {data.ai.escalationEnabled !== false ? "Controlled" : "Disabled"} · Timeout:{" "}
+              {data.ai.timeoutMs}ms
             </div>
           </div>
+          {summary && summary.totalCalls > 0 && (
+            <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 py-2">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Tokens</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {summary.totalTokens.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 py-2">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Escalations</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {summary.escalatedCalls ?? 0}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 py-2">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Est. Cost</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  ${(summary.totalEstimatedCostUsd ?? 0).toFixed(4)}
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[14px] font-semibold">
-              <Database className="h-4 w-4" /> Relational Database & Storage
+              <Database className="h-4 w-4" /> Task Routing & Storage
             </div>
             <Badge variant={data.cloudflare?.d1Active ? "green" : data.supabase.configured ? "green" : "blue"}>
               {data.cloudflare?.d1Active
@@ -214,14 +273,16 @@ export default function IntegrationsPage() {
           </div>
           <p className="text-[12px] text-[var(--text-secondary)]">
             Active database: <code className="font-mono">{data.supabase.localFallback}</code>
-            {data.cloudflare?.r2Active ? " · File storage: Cloudflare R2 (ccr-forms-uploads)" : " · File storage: local data/uploads/"}.
-            D1 migrations live in <code className="font-mono">migrations/0001_initial_schema.sql</code> and Supabase PostgreSQL RLS migrations in <code className="font-mono">supabase/migrations/001_initial_schema.sql</code>.
+            {data.cloudflare?.r2Active ? " · Storage: Cloudflare R2" : " · Storage: local data/uploads/"}.
           </p>
           {data.ai.routing && (
-            <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 p-3 font-mono text-[11px] grid grid-cols-2 gap-1 text-[var(--text-secondary)]">
+            <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 p-3 font-mono text-[11px] space-y-1 max-h-44 overflow-y-auto text-[var(--text-secondary)]">
               {Object.entries(data.ai.routing).map(([task, r]) => (
-                <div key={task} className="truncate">
-                  {task}: <span className="text-[var(--text-primary)]">{r.primary}</span> → {r.fallback}
+                <div key={task} className="flex items-center justify-between gap-2">
+                  <span className="truncate">{task}</span>
+                  <span className="shrink-0 text-[var(--text-primary)]">
+                    {r.primaryModel ?? r.primary} → {r.fallbackModel ?? r.fallback}
+                  </span>
                 </div>
               ))}
             </div>
@@ -231,11 +292,11 @@ export default function IntegrationsPage() {
 
       <section className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
         <div className="border-b border-[var(--border-primary)] px-4 py-3 text-[14px] font-semibold">
-          Recent AI Service Invocations (No PII or Secrets Logged)
+          Model Transparency & Recent Invocations (No PII or Secrets Logged)
         </div>
         {data.recentUsage.length === 0 ? (
           <div className="p-5 text-[12px] text-[var(--text-muted)]">
-            No AI service calls recorded in this server process yet. Trigger an interview turn, Research Assistant request, or Insights processing run to inspect live provider, latency, and token telemetry.
+            No AI service calls recorded in this server process yet. Trigger an interview turn, Research Assistant request, or Insights processing run to inspect live provider, model, escalation, cost, and latency telemetry.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -243,48 +304,69 @@ export default function IntegrationsPage() {
               <thead>
                 <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] text-[var(--text-secondary)]">
                   <th className="px-4 py-2">Service</th>
-                  <th className="px-4 py-2">Provider</th>
                   <th className="px-4 py-2">Model</th>
-                  <th className="px-4 py-2">Mode</th>
+                  <th className="px-4 py-2">Status</th>
                   <th className="px-4 py-2 text-right">Tokens</th>
+                  <th className="px-4 py-2 text-right">Est. Cost</th>
                   <th className="px-4 py-2 text-right">Latency</th>
                   <th className="px-4 py-2">Time</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {data.recentUsage.map((u, i) => (
-                  <tr key={`${u.timestamp}-${i}`}>
-                    <td className="px-4 py-2 font-medium">{u.service}</td>
-                    <td className="px-4 py-2 font-mono uppercase text-[11px]">
-                      {u.provider ?? (u.simulated ? "demo" : "openai")}
-                    </td>
-                    <td className="px-4 py-2 font-mono">{u.model}</td>
+                  <tr key={`${u.requestId ?? u.timestamp}-${i}`}>
                     <td className="px-4 py-2">
-                      <Badge
-                        variant={
-                          u.status === "error"
-                            ? "red"
+                      <div className="font-medium">{u.service}</div>
+                      {u.task && (
+                        <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                          {u.task}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-[11px]">
+                      <div>{u.model}</div>
+                      {u.reasoningEffort && (
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          reasoning: {u.reasoningEffort}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-2">
+                      <div className="flex flex-wrap gap-1">
+                        <Badge
+                          variant={
+                            u.status === "error"
+                              ? "red"
+                              : u.simulated
+                              ? "amber"
+                              : u.fallbackUsed
+                              ? "blue"
+                              : "green"
+                          }
+                        >
+                          {u.status === "error"
+                            ? "Error"
                             : u.simulated
-                            ? "amber"
+                            ? "Simulated"
                             : u.fallbackUsed
-                            ? "blue"
-                            : "green"
-                        }
-                      >
-                        {u.status === "error"
-                          ? "Error"
-                          : u.simulated
-                          ? "Simulated"
-                          : u.fallbackUsed
-                          ? "Fallback Live"
-                          : "Live"}
-                      </Badge>
+                            ? "Fallback"
+                            : "Live"}
+                        </Badge>
+                        {u.escalated && (
+                          <span title={u.escalationReason}>
+                            <Badge variant="teal">Escalated</Badge>
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-2 text-right font-mono">
                       {u.totalTokens ?? u.promptTokens + u.completionTokens}
                     </td>
+                    <td className="px-4 py-2 text-right font-mono">
+                      ${(u.estimatedCostUsd ?? 0).toFixed(5)}
+                    </td>
                     <td className="px-4 py-2 text-right font-mono">{u.latencyMs}ms</td>
-                    <td className="px-4 py-2 text-[var(--text-muted)]">
+                    <td className="px-4 py-2 text-[var(--text-muted)] whitespace-nowrap">
                       {formatDateTime(u.timestamp)}
                     </td>
                   </tr>

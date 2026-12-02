@@ -25,6 +25,7 @@ import { Input, Textarea, Select, Label, Switch } from "@/components/ui/form-con
 import { Badge } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/providers";
+import { registerActiveWork } from "@/lib/active-work";
 import { TraditionalFormRunner } from "@/components/public/traditional-form-runner";
 import { cn } from "@/lib/utils";
 import type { FullProjectData } from "@/lib/db/projects";
@@ -79,6 +80,7 @@ export function FormBuilder({
 }) {
   const { toast } = useToast();
   const [subMode, setSubMode] = useState<"form" | "research">("form");
+  const [mobilePane, setMobilePane] = useState<"canvas" | "inspector">("canvas");
 
   // Form editor state
   const [title, setTitle] = useState(data.form.title);
@@ -116,6 +118,13 @@ export function FormBuilder({
 
   const isFirstRender = useRef(true);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Protect unsaved form edits from deployment update reloads
+  useEffect(() => {
+    if (saveState === "dirty" || saveState === "saving") {
+      return registerActiveWork(`builder:${data.project.id}`);
+    }
+  }, [saveState, data.project.id]);
 
   const snapshot = useCallback(
     (): BuilderSnapshot => ({
@@ -892,10 +901,38 @@ export function FormBuilder({
           </div>
         </div>
       ) : (
-        /* 2-Column Main Canvas + Right Inspector Properties Panel */
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+        /* 2-Column Main Canvas + Right Inspector Properties Panel (with Mobile Pane Switcher on < lg) */
+        <div className="space-y-3">
+          <div className="flex lg:hidden rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setMobilePane("canvas")}
+              className={cn(
+                "flex-1 rounded py-1.5 text-[12px] font-medium transition-colors duration-[120ms] cursor-pointer",
+                mobilePane === "canvas"
+                  ? "bg-[var(--bg-primary)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)]"
+              )}
+            >
+              Questions ({questions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane("inspector")}
+              className={cn(
+                "flex-1 rounded py-1.5 text-[12px] font-medium transition-colors duration-[120ms] cursor-pointer",
+                mobilePane === "inspector"
+                  ? "bg-[var(--bg-primary)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)]"
+              )}
+            >
+              Properties {selectedQ ? "· Selected" : ""}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
           {/* Main Canvas */}
-          <div className="lg:col-span-8 space-y-4">
+          <div className={cn("lg:col-span-8 space-y-4", mobilePane !== "canvas" && "hidden lg:block")}>
             {/* Form Header Card */}
             <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-5 space-y-3">
               {coverImageUrl && (
@@ -1207,7 +1244,7 @@ export function FormBuilder({
           </div>
 
           {/* Right Properties & Conditional Logic Panel */}
-          <aside className="lg:col-span-4 lg:sticky lg:top-4 space-y-4">
+          <aside className={cn("lg:col-span-4 lg:sticky lg:top-4 space-y-4", mobilePane !== "inspector" && "hidden lg:block")}>
             <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-4 space-y-4">
               <div className="border-b border-[var(--border-subtle)] pb-2.5">
                 <h2 className="text-[13px] font-semibold">Question Properties</h2>
@@ -1626,6 +1663,7 @@ export function FormBuilder({
               )}
             </div>
           </aside>
+          </div>
         </div>
       )}
 

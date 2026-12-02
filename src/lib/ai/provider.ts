@@ -1,11 +1,15 @@
 import { z } from "zod";
 import {
   getAiSystemConfig,
+  OFFICIAL_MODEL_CATALOGUE,
   validateAiConfiguration,
   type AiConfigurationStatus,
   type AiProviderId,
   type AiSystemConfig,
   type AiTask,
+  type EscalationReason,
+  type ModelTier,
+  type ReasoningEffort,
 } from "./config";
 import {
   crossValidateAnalysis,
@@ -25,6 +29,7 @@ export {
   getAiSystemConfig,
   getAiUsageSummary,
   getRecentAiUsage,
+  OFFICIAL_MODEL_CATALOGUE,
   recordAiUsage,
   testProviderConnectivity,
   validateAiConfiguration,
@@ -34,18 +39,23 @@ export {
   type AiTask,
   type AiUsageRecord,
   type CrossValidationReview,
+  type EscalationReason,
+  type ModelTier,
+  type ReasoningEffort,
   type StructuredAiResult,
 };
 
 export interface AiProviderConfig {
   configured: boolean;
   mode: AiConfigurationStatus["mode"];
+  catalogue: AiConfigurationStatus["catalogue"];
   baseUrl: string;
   model: string;
   timeoutMs: number;
   providers: AiConfigurationStatus["providers"];
   routing: AiConfigurationStatus["routing"];
   fallbackEnabled: boolean;
+  escalationEnabled: boolean;
   crossValidationEnabled: boolean;
   maxRetries: number;
   errors: string[];
@@ -60,12 +70,14 @@ export async function getAiConfig(): Promise<AiProviderConfig> {
   return {
     configured: status.anyConfigured,
     mode: status.mode,
+    catalogue: status.catalogue,
     baseUrl: activePrimary.baseUrl,
     model: activePrimary.model,
     timeoutMs: status.timeoutMs,
     providers: status.providers,
     routing: status.routing,
     fallbackEnabled: status.fallbackEnabled,
+    escalationEnabled: status.escalationEnabled,
     crossValidationEnabled: status.crossValidationEnabled,
     maxRetries: status.maxRetries,
     errors: status.errors,

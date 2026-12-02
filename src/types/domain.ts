@@ -253,6 +253,16 @@ export interface Respondent {
   last_submission_at?: string | null;
 }
 
+export type InterviewLifecycleState =
+  | "initializing"
+  | "active"
+  | "awaiting_response"
+  | "evaluating_response"
+  | "completing"
+  | "completed"
+  | "interrupted"
+  | "expired";
+
 export interface CollectionSession {
   id: string;
   project_id: string;
@@ -260,8 +270,10 @@ export interface CollectionSession {
   respondent_id: string;
   session_token: string;
   mode: DefaultInterface;
-  status: "active" | "completed" | "abandoned" | "expired";
+  status: InterviewLifecycleState | "abandoned";
   turn_count: number;
+  respondent_turn_count?: number;
+  ai_turn_count?: number;
   coverage: Record<string, CoverageLevel>;
   started_at: string;
   last_active_at: string;

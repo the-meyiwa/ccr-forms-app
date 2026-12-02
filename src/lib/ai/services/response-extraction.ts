@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDb, newId, nowIso, type SqlParam } from "@/lib/db/sqlite";
-import { executeStructuredAi, recordAiUsage } from "../provider";
+import { executeStructuredAi, isAiConfigured, recordAiUsage } from "../provider";
 
 const extractionSchema = z.object({
   summary: z.string().min(5),
@@ -162,6 +162,20 @@ Return ONLY valid JSON: { "summary": string, "categories": string[], "findings":
       extracted = live.data;
       provider = live.provider;
       model = live.model;
+    } else if (await isAiConfigured()) {
+      // Policy Section D: If live AI providers are configured but both are currently unavailable,
+      // preserve the original submission intact, DO NOT fabricate AI outputs, and mark analysis as pending.
+      await db.execute(
+        "UPDATE submissions SET processing_status = 'pending' WHERE id = ?",
+        submissionId
+      );
+      return {
+        ok: false,
+        findingsCount: 0,
+        simulated: false,
+        provider: "unavailable",
+        model: "pending",
+      };
     } else {
       simulated = true;
       provider = "demo";

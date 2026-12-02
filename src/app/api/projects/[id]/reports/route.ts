@@ -94,6 +94,9 @@ export async function PATCH(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (session.workspace.role === "viewer") {
+    return NextResponse.json({ error: "Viewers have read-only access." }, { status: 403 });
+  }
   const { id } = await context.params;
   const body = await req.json();
   const parsed = patchReportSchema.safeParse(body);
@@ -133,6 +136,9 @@ export async function DELETE(
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.workspace.role === "viewer") {
+    return NextResponse.json({ error: "Viewers have read-only access." }, { status: 403 });
   }
   const { id } = await context.params;
   const url = new URL(req.url);

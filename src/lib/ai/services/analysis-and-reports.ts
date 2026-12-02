@@ -371,6 +371,9 @@ export async function runProjectIntelligencePipeline(params: {
       themes: themeRes.themes.length,
       insights: insightRes.insights.length,
       providers: Array.from(providersUsed),
+      themeModel: themeRes.model ?? null,
+      insightModel: insightRes.model ?? null,
+      fallbackUsed: Boolean(themeRes.fallbackUsed || insightRes.fallbackUsed),
       crossValidated: Boolean(insightRes.crossValidation),
     },
   });
@@ -382,6 +385,189 @@ export async function runProjectIntelligencePipeline(params: {
     simulated: themeRes.simulated && insightRes.simulated,
     providersUsed: Array.from(providersUsed),
     crossValidated: Boolean(insightRes.crossValidation),
+  };
+}
+
+export interface DimensionCoverageItem {
+  dimensionId: string;
+  name: string;
+  priority: "required" | "optional" | "exploratory";
+  status: "strongly_covered" | "partially_covered" | "underexplored" | "insufficient_evidence";
+  respondentCount: number;
+  coveragePct: number;
+  linkedThemes: number;
+  linkedFindings: number;
+}
+
+export interface CrossRespondentComparison {
+  minimumGroupSize: number;
+  modeBreakdown: Array<{
+    mode: "form" | "conversational";
+    respondents: number;
+    avgDurationSeconds: number | null;
+    anonymityProtected: boolean;
+  }>;
+  themeModeComparison: Array<{
+    themeId: string;
+    themeName: string;
+    isEmergent: boolean;
+    totalCount: number;
+    formCount: number;
+    conversationalCount: number;
+  }>;
+  methodologyNote: string;
+}
+
+export async function computeResearchCoverageAndComparison(projectId: string): Promise<{
+  dimensionCoverage: DimensionCoverageItem[];
+  emergentThemes: Array<{ id: string; name: string; frequencyCount: number; respondentPercentage: number }>;
+  crossRespondent: CrossRespondentComparison;
+}> {
+  const db = await getDb();
+  const full = await getFullProject(projectId);
+  const subs = await db.queryAll(
+    "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
+    projectId
+  );
+  const subModeMap = new Map<string, "form" | "conversational">();
+  for (const s of subs) {
+    subModeMap.set(
+      String(s.id),
+      s.collection_mode === "conversational" ? "conversational" : "form"
+    );
+  }
+  const totalSubs = subs.length;
+
+  const themes = await db.queryAll(
+    "SELECT id, name, dimension_id, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+    projectId
+  );
+  const themeEvidence = await db.queryAll(
+    `SELECT te.theme_id, te.submission_id
+     FROM theme_evidence te
+     JOIN themes t ON t.id = te.theme_id
+     WHERE t.project_id = ? AND t.is_excluded = 0 AND t.merged_into_id IS NULL`,
+    projectId
+  );
+  const findings = await db.queryAll(
+    "SELECT submission_id, dimension_id FROM extracted_findings WHERE project_id = ?",
+    projectId
+  );
+  const sessions = await db.queryAll(
+    "SELECT coverage_json FROM collection_sessions WHERE project_id = ?",
+    projectId
+  );
+
+  const dimensionCoverage: DimensionCoverageItem[] = (full?.dimensions ?? []).map((dim) => {
+    const dimThemeIds = new Set(
+      themes.filter((t) => t.dimension_id === dim.id).map((t) => String(t.id))
+    );
+    const dimSubIds = new Set<string>();
+    for (const te of themeEvidence) {
+      if (dimThemeIds.has(String(te.theme_id))) {
+        dimSubIds.add(String(te.submission_id));
+      }
+    }
+    let linkedFindings = 0;
+    for (const f of findings) {
+      if (f.dimension_id === dim.id) {
+        linkedFindings += 1;
+        dimSubIds.add(String(f.submission_id));
+      }
+    }
+    let convHighMedCount = 0;
+    for (const s of sessions) {
+      const cov = safeJsonParse<Record<string, string>>(String(s.coverage_json ?? "{}"), {});
+      if (cov[dim.id] === "high" || cov[dim.id] === "medium") {
+        convHighMedCount += 1;
+      }
+    }
+
+    const respondentCount = Math.max(dimSubIds.size, convHighMedCount);
+    const coveragePct =
+      totalSubs > 0 ? Math.min(100, Math.round((respondentCount / totalSubs) * 100)) : 0;
+
+    let status: DimensionCoverageItem["status"] = "insufficient_evidence";
+    if (totalSubs === 0 || respondentCount === 0) {
+      status = "insufficient_evidence";
+    } else if (coveragePct >= 50 && respondentCount >= 2) {
+      status = "strongly_covered";
+    } else if (coveragePct >= 25 || respondentCount >= 2) {
+      status = "partially_covered";
+    } else {
+      status = "underexplored";
+    }
+
+    return {
+      dimensionId: dim.id,
+      name: dim.name,
+      priority: dim.priority,
+      status,
+      respondentCount,
+      coveragePct,
+      linkedThemes: dimThemeIds.size,
+      linkedFindings,
+    };
+  });
+
+  const emergentThemes = themes
+    .filter((t) => !t.dimension_id)
+    .map((t) => ({
+      id: String(t.id),
+      name: String(t.name),
+      frequencyCount: Number(t.frequency_count ?? 0),
+      respondentPercentage: Number(t.respondent_percentage ?? 0),
+    }));
+
+  const MIN_GROUP_SIZE = 3;
+  const modeBreakdown = (["form", "conversational"] as const).map((mode) => {
+    const list = subs.filter((s) =>
+      mode === "conversational"
+        ? s.collection_mode === "conversational"
+        : s.collection_mode !== "conversational"
+    );
+    const durs = list
+      .map((s) => Number(s.duration_seconds))
+      .filter((n) => !Number.isNaN(n) && n > 0);
+    return {
+      mode,
+      respondents: list.length,
+      avgDurationSeconds:
+        durs.length > 0 ? Math.round(durs.reduce((a, b) => a + b, 0) / durs.length) : null,
+      anonymityProtected: list.length > 0 && list.length < MIN_GROUP_SIZE,
+    };
+  });
+
+  const themeModeComparison = themes.map((t) => {
+    const tid = String(t.id);
+    const formSubSet = new Set<string>();
+    const convSubSet = new Set<string>();
+    for (const te of themeEvidence) {
+      if (String(te.theme_id) !== tid) continue;
+      const subId = String(te.submission_id);
+      if (subModeMap.get(subId) === "conversational") convSubSet.add(subId);
+      else formSubSet.add(subId);
+    }
+    return {
+      themeId: tid,
+      themeName: String(t.name),
+      isEmergent: !t.dimension_id,
+      totalCount: Number(t.frequency_count ?? 0),
+      formCount: formSubSet.size,
+      conversationalCount: convSubSet.size,
+    };
+  });
+
+  return {
+    dimensionCoverage,
+    emergentThemes,
+    crossRespondent: {
+      minimumGroupSize: MIN_GROUP_SIZE,
+      modeBreakdown,
+      themeModeComparison,
+      methodologyNote:
+        "Descriptive cross-respondent breakdown only. Subgroup counts below n=3 are flagged for anonymity protection, and differences do not imply causation.",
+    },
   };
 }
 
