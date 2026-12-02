@@ -64,6 +64,14 @@ function ResearchAssistantInner() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
+  const [mobileTab, setMobileTab] = useState<"chat" | "history" | "context">("chat");
+  const [contextSnapshot, setContextSnapshot] = useState<{
+    submissions: number;
+    themes: number;
+    insights: number;
+    dimensions: number;
+    reports: number;
+  } | null>(null);
 
   // Editable draft state for pending create_project actions
   const [draftEdits, setDraftEdits] = useState<
@@ -97,6 +105,35 @@ function ResearchAssistantInner() {
     loadConversations();
   }, [loadConversations]);
 
+  // Retrieve real project dataset metrics for Context Inspector (never imply unretrieved data)
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setContextSnapshot(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      fetch(`/api/projects/${selectedProjectId}/insights`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/projects/${selectedProjectId}/reports`).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([ins, rep]) => {
+        if (cancelled) return;
+        setContextSnapshot({
+          submissions: ins?.stats?.totalSubmissions ?? 0,
+          themes: Array.isArray(ins?.themes) ? ins.themes.filter((t: { is_excluded?: boolean }) => !t.is_excluded).length : 0,
+          insights: Array.isArray(ins?.insights) ? ins.insights.length : 0,
+          dimensions: Array.isArray(ins?.researchCoverage) ? ins.researchCoverage.length : 0,
+          reports: Array.isArray(rep?.reports) ? rep.reports.length : 0,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setContextSnapshot(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
@@ -104,12 +141,14 @@ function ResearchAssistantInner() {
   async function selectConversation(conv: AssistantConversation) {
     setActiveConvId(conv.id);
     setSelectedProjectId(conv.project_id ?? "");
+    setMobileTab("chat");
     await loadConversations(conv.id);
   }
 
   function startNewConversation() {
     setActiveConvId(null);
     setMessages([]);
+    setMobileTab("chat");
   }
 
   async function sendMessage(textOverride?: string) {
@@ -251,10 +290,45 @@ function ResearchAssistantInner() {
     .find((m) => m.proposed_action && m.action_status === "pending");
 
   return (
-    <div className="flex h-[calc(100vh-3rem)] md:h-screen flex-col lg:flex-row bg-[var(--bg-primary)]">
+    <div className="flex h-[calc(100dvh-3rem)] md:h-screen flex-col lg:flex-row bg-[var(--bg-primary)] overflow-hidden">
+      {/* Mobile/Tablet Segmented Switcher (preserves full 3-column layout on desktop) */}
+      <div className="flex lg:hidden items-center justify-between gap-2 border-b border-[var(--border-primary)] bg-[var(--bg-sidebar)] px-3 py-2 shrink-0">
+        <div className="inline-flex flex-1 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)] p-0.5">
+          {(
+            [
+              { id: "chat", label: "Chat" },
+              { id: "history", label: `History (${conversations.length})` },
+              { id: "context", label: "Context" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setMobileTab(t.id)}
+              className={cn(
+                "flex-1 rounded py-1 text-[12px] font-medium transition-colors duration-[120ms] cursor-pointer",
+                mobileTab === t.id
+                  ? "bg-[var(--bg-primary)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)]"
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <Button variant="outline" size="xs" onClick={startNewConversation}>
+          <Plus className="h-3 w-3" /> New
+        </Button>
+      </div>
+
       {/* Left Pane: Conversation History */}
-      <aside className="flex w-full flex-col border-b border-[var(--border-primary)] bg-[var(--bg-sidebar)] lg:w-64 lg:border-b-0 lg:border-r">
-        <div className="flex items-center justify-between border-b border-[var(--border-primary)] px-3.5 py-3">
+      <aside
+        className={cn(
+          "w-full flex-col border-b border-[var(--border-primary)] bg-[var(--bg-sidebar)] lg:w-64 lg:border-b-0 lg:border-r lg:flex",
+          mobileTab === "history" ? "flex flex-1 min-h-0" : "hidden"
+        )}
+      >
+        <div className="hidden lg:flex items-center justify-between border-b border-[var(--border-primary)] px-3.5 py-3">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold">
             <Sparkles className="h-4 w-4 text-[#14B8A6]" />
             Research Assistant
@@ -263,7 +337,7 @@ function ResearchAssistantInner() {
             <Plus className="h-3 w-3" /> New
           </Button>
         </div>
-        <div className="flex-1 overflow-y-auto p-2 space-y-1 max-h-40 lg:max-h-none">
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {conversations.length === 0 ? (
             <div className="px-2.5 py-4 text-[12px] text-[var(--text-muted)]">
               No past conversations yet.
@@ -304,15 +378,20 @@ function ResearchAssistantInner() {
       </aside>
 
       {/* Main Center Pane: Chat & Action Previews */}
-      <section className="flex flex-1 flex-col min-w-0">
+      <section
+        className={cn(
+          "flex-1 flex-col min-w-0 min-h-0 lg:flex",
+          mobileTab === "chat" ? "flex" : "hidden"
+        )}
+      >
         {/* Top Context Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-primary)] px-4 py-2.5">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-[var(--border-primary)] px-3.5 sm:px-4 py-2.5 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
             <span className="whitespace-nowrap text-[12px] text-[var(--text-secondary)]">Project context:</span>
             <Select
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="h-8 w-64 text-[12px]"
+              className="h-8 w-full sm:w-64 text-[12px]"
               aria-label="Select project context"
             >
               <option value="">Workspace-wide (All projects)</option>
@@ -324,7 +403,7 @@ function ResearchAssistantInner() {
             </Select>
           </div>
           {!aiConfigured && (
-            <Badge variant="amber">Demo Assistant Engine (Configure AI_API_KEY for live LLM)</Badge>
+            <Badge variant="amber">Local Assistant Mode (Configure GEMINI_API_KEY / OPENAI_API_KEY)</Badge>
           )}
         </div>
 
@@ -567,7 +646,7 @@ function ResearchAssistantInner() {
         </div>
 
         {/* Chat Input */}
-        <div className="border-t border-[var(--border-primary)] p-3">
+        <div className="border-t border-[var(--border-primary)] p-3 pb-safe sm:pb-3 shrink-0">
           <div className="mx-auto flex max-w-2xl items-end gap-2">
             <textarea
               value={input}
@@ -581,7 +660,7 @@ function ResearchAssistantInner() {
               rows={2}
               disabled={sending}
               placeholder="Ask the Research Assistant to design a survey, critique questions, or analyze responses..."
-              className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[13px] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none"
+              className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[15px] sm:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none"
             />
             <Button
               variant="ai"
@@ -590,6 +669,7 @@ function ResearchAssistantInner() {
               loading={sending}
               disabled={!input.trim()}
               aria-label="Send message"
+              className="h-10 w-10 sm:w-auto sm:px-3.5 shrink-0"
             >
               <Send className="h-4 w-4" />
             </Button>
@@ -597,17 +677,22 @@ function ResearchAssistantInner() {
         </div>
       </section>
 
-      {/* Optional Right Context & Draft Inspector Panel */}
-      <aside className="hidden xl:flex xl:w-72 flex-col border-l border-[var(--border-primary)] bg-[var(--bg-sidebar)] p-4 space-y-4 overflow-y-auto">
+      {/* Right Context & Draft Inspector Panel (visible on desktop xl AND mobile "Context" tab) */}
+      <aside
+        className={cn(
+          "flex-col border-l border-[var(--border-primary)] bg-[var(--bg-sidebar)] p-4 space-y-4 overflow-y-auto xl:flex xl:w-72",
+          mobileTab === "context" ? "flex flex-1 min-h-0 border-l-0" : "hidden"
+        )}
+      >
         <div className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
           Context Inspector
         </div>
 
         {activeProject ? (
-          <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 text-[12px]">
+          <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-3 text-[12px]">
             <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-              <FolderKanban className="h-3.5 w-3.5 text-[#14B8A6]" />
-              <span className="truncate">{activeProject.title}</span>
+              <FolderKanban className="h-3.5 w-3.5 text-[#14B8A6] shrink-0" />
+              <span className="break-words">{activeProject.title}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Badge variant={activeProject.status === "published" ? "green" : "neutral"}>
@@ -617,8 +702,34 @@ function ResearchAssistantInner() {
                 {activeProject.collection_mode.replace(/_/g, " ")}
               </Badge>
             </div>
-            <div className="text-[var(--text-secondary)]">
-              {activeProject.response_count ?? 0} stored responses
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 px-2.5 py-1.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Responses</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {contextSnapshot ? contextSnapshot.submissions : activeProject.response_count ?? 0}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 px-2.5 py-1.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Themes</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {contextSnapshot ? contextSnapshot.themes : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 px-2.5 py-1.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Findings</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {contextSnapshot ? contextSnapshot.insights : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 px-2.5 py-1.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Reports</div>
+                <div className="font-mono text-[13px] font-semibold">
+                  {contextSnapshot ? contextSnapshot.reports : "—"}
+                </div>
+              </div>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Retrieved from active workspace database. The assistant inspects only these verified project records.
             </div>
             <Link
               href={`/projects/${activeProject.id}`}
@@ -629,7 +740,7 @@ function ResearchAssistantInner() {
           </div>
         ) : (
           <div className="rounded-md border border-dashed border-[var(--border-primary)] p-3.5 text-[12px] text-[var(--text-secondary)]">
-            Operating at workspace level ({projects.length} projects visible). Select a specific project above to inspect or modify it directly.
+            Operating at workspace level ({projects.length} project{projects.length === 1 ? "" : "s"} accessible). Select a specific project to give the assistant access to its submissions, themes, and reports.
           </div>
         )}
 

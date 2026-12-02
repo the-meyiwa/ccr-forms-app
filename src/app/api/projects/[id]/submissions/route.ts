@@ -3,6 +3,7 @@ import { getAuthSession } from "@/lib/auth";
 import { getDb } from "@/lib/db/sqlite";
 import { getFullProject } from "@/lib/db/projects";
 import { escapeCsvCell, safeJsonParse } from "@/lib/utils";
+import { buildXlsxBytes } from "@/lib/export-ooxml";
 
 export async function GET(
   req: Request,
@@ -131,7 +132,7 @@ export async function GET(
     session.workspace.id
   );
 
-  if (format === "csv") {
+  if (format === "csv" || format === "xlsx" || format === "json") {
     const qCols = full.questions.filter((q) => q.type !== "statement");
     const headers = [
       "submission_id",
@@ -147,7 +148,8 @@ export async function GET(
       "conversation_transcript",
     ];
 
-    const lines = [headers.map(escapeCsvCell).join(",")];
+    const tableRows: Array<Array<string | number>> = [];
+    const jsonRecords: Array<Record<string, unknown>> = [];
 
     for (const r of rows) {
       const subId = String(r.id);
@@ -168,21 +170,125 @@ export async function GET(
           .join(" | ");
       }
 
-      const rowCells = [
+      const rowCells: Array<string | number> = [
         subId,
-        r.anonymous_code,
-        r.collection_mode,
-        r.status,
-        r.processing_status,
+        String(r.anonymous_code),
+        String(r.collection_mode),
+        String(r.status),
+        String(r.processing_status),
         r.is_demo ? "yes" : "no",
-        r.submitted_at,
-        r.duration_seconds ?? "",
-        r.summary ?? "",
+        String(r.submitted_at),
+        r.duration_seconds ? Number(r.duration_seconds) : "",
+        String(r.summary ?? ""),
         ...qCols.map((q) => ansMap.get(q.id) ?? ""),
         transcript,
       ];
-      lines.push(rowCells.map(escapeCsvCell).join(","));
+      tableRows.push(rowCells);
+
+      if (format === "json") {
+        const answersObj: Record<string, string> = {};
+        for (const q of qCols) {
+          if (ansMap.has(q.id)) answersObj[q.title] = ansMap.get(q.id) ?? "";
+        }
+        jsonRecords.push({
+          submission_id: subId,
+          respondent_code: String(r.anonymous_code),
+          collection_mode: String(r.collection_mode),
+          status: String(r.status),
+          processing_status: String(r.processing_status),
+          submitted_at: String(r.submitted_at),
+          duration_seconds: r.duration_seconds ? Number(r.duration_seconds) : null,
+          ai_summary: r.summary ? String(r.summary) : null,
+          answers: answersObj,
+          conversation_transcript: transcript || null,
+        });
+      }
     }
+
+    if (format === "json") {
+      const themes = await db.queryAll(
+        "SELECT name, description, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+        id
+      );
+      const insights = await db.queryAll(
+        "SELECT category, title, description, confidence_level, confidence_explanation, is_verified, created_at FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+        id
+      );
+      return new NextResponse(
+        JSON.stringify(
+          {
+            exported_at: new Date().toISOString(),
+            project: {
+              id: full.project.id,
+              title: full.project.title,
+              slug: full.project.slug,
+              collection_mode: full.project.collection_mode,
+            },
+            submission_count: jsonRecords.length,
+            submissions: jsonRecords,
+            themes,
+            insights,
+          },
+          null,
+          2
+        ),
+        {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${full.project.slug}-dataset.json"`,
+          },
+        }
+      );
+    }
+
+    if (format === "xlsx") {
+      const themes = await db.queryAll(
+        "SELECT name, description, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+        id
+      );
+      const insights = await db.queryAll(
+        "SELECT category, title, description, confidence_level, confidence_explanation, is_verified, created_at FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+        id
+      );
+      const xlsxBytes = buildXlsxBytes([
+        { name: "Submissions", headers, rows: tableRows },
+        {
+          name: "Themes",
+          headers: ["Theme", "Description", "Respondents", "Percentage"],
+          rows: themes.map((t) => [
+            String(t.name),
+            String(t.description ?? ""),
+            Number(t.frequency_count ?? 0),
+            Number(t.respondent_percentage ?? 0),
+          ]),
+        },
+        {
+          name: "Insights",
+          headers: ["Category", "Title", "Description", "Confidence", "Explanation", "Verified", "Created"],
+          rows: insights.map((i) => [
+            String(i.category),
+            String(i.title),
+            String(i.description),
+            String(i.confidence_level),
+            String(i.confidence_explanation ?? ""),
+            Boolean(i.is_verified) ? "Yes" : "No",
+            String(i.created_at),
+          ]),
+        },
+      ]);
+      return new NextResponse(Buffer.from(xlsxBytes), {
+        headers: {
+          "Content-Type":
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": `attachment; filename="${full.project.slug}-dataset.xlsx"`,
+        },
+      });
+    }
+
+    const lines = [
+      headers.map(escapeCsvCell).join(","),
+      ...tableRows.map((row) => row.map(escapeCsvCell).join(",")),
+    ];
 
     return new NextResponse(lines.join("\n"), {
       headers: {

@@ -175,6 +175,7 @@ export async function GET(req: Request) {
         timeoutMs: ai.timeoutMs,
         maxRetries: ai.maxRetries,
         fallbackEnabled: ai.fallbackEnabled,
+        escalationEnabled: ai.escalationEnabled,
         crossValidationEnabled: ai.crossValidationEnabled,
         providers: ai.providers,
         routing: ai.routing,
@@ -192,6 +193,7 @@ export async function GET(req: Request) {
         d1Active: db.driver === "d1",
         r2Active: Boolean(cfEnv?.UPLOADS),
       },
+      aiUsageSummary: getAiUsageSummary(),
       usageSummary: getAiUsageSummary(),
       recentUsage: getRecentAiUsage(),
     });
@@ -206,12 +208,12 @@ const postSchema = z.discriminatedUnion("action", [
     name: z.string().min(2).optional(),
     email: z.string().email().optional(),
     handle: z.string().min(2).optional(),
-    role: z.enum(["admin", "researcher", "viewer"]),
+    role: z.enum(["admin", "researcher", "analyst", "viewer"]),
   }),
   z.object({
     action: z.literal("update_member_role"),
     memberId: z.string().min(1),
-    role: z.enum(["admin", "researcher", "viewer"]),
+    role: z.enum(["admin", "researcher", "analyst", "viewer"]),
   }),
   z.object({
     action: z.literal("remove_member"),

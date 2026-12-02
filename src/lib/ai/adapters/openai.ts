@@ -27,19 +27,38 @@ interface OpenAiChatResponse {
   };
 }
 
+/**
+ * Reasoning-capable OpenAI models (gpt-6.2-sol, gpt-6.2-astra, gpt-5*, o1/o3/o4)
+ * require `max_completion_tokens` instead of `max_tokens` and do not accept
+ * custom `temperature` values other than the model default.
+ */
+function isOpenAiReasoningModel(model: string): boolean {
+  const m = model.trim().toLowerCase();
+  return /^(gpt-6|gpt-5|o1|o3|o4)/.test(m);
+}
+
 function buildOpenAiPayload(
   req: AiCompletionRequest,
   includeReasoning: boolean
 ): Record<string, unknown> {
+  const reasoningModel = isOpenAiReasoningModel(req.model);
+
   const payload: Record<string, unknown> = {
     model: req.model,
-    temperature: req.temperature ?? 0.25,
-    max_tokens: req.maxTokens ?? 1600,
     messages: [
       { role: "system", content: req.systemPrompt },
       { role: "user", content: req.userPrompt },
     ],
   };
+
+  if (reasoningModel) {
+    // Allow sufficient token headroom for internal reasoning + final structured JSON
+    const requested = req.maxTokens ?? 1600;
+    payload.max_completion_tokens = Math.min(8192, Math.max(requested * 2, 2048));
+  } else {
+    payload.temperature = req.temperature ?? 0.25;
+    payload.max_tokens = req.maxTokens ?? 1600;
+  }
 
   if (req.jsonMode) {
     payload.response_format = { type: "json_object" };

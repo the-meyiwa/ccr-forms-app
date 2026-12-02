@@ -5,6 +5,25 @@ import { executeStructuredAi, recordAiUsage } from "../provider";
 import { normalizeInsightCategory, type ReportSection } from "@/types/domain";
 import type { DescriptiveStatBlock } from "./analysis-and-reports";
 
+export const REPORT_SECTION_CATALOG = [
+  { key: "executive_summary", label: "Executive Summary", defaultOn: true },
+  { key: "research_background", label: "Research Background", defaultOn: true },
+  { key: "objectives", label: "Research Objectives", defaultOn: true },
+  { key: "methodology", label: "Methodology", defaultOn: true },
+  { key: "respondent_characteristics", label: "Respondent Characteristics", defaultOn: true },
+  { key: "descriptive_statistics", label: "Descriptive Statistics", defaultOn: true },
+  { key: "thematic_analysis", label: "Thematic Analysis", defaultOn: true },
+  { key: "key_findings", label: "Key Evidence-Linked Findings", defaultOn: true },
+  { key: "cross_group_comparisons", label: "Cross-Group Comparisons", defaultOn: true },
+  { key: "contradictions", label: "Contradictions & Tensions", defaultOn: true },
+  { key: "limitations", label: "Analytical Limitations", defaultOn: true },
+  { key: "interpretations", label: "AI Interpretations & Hypotheses", defaultOn: true },
+  { key: "recommendations", label: "Recommendations", defaultOn: true },
+  { key: "appendices", label: "Appendices & Supporting Evidence", defaultOn: true },
+] as const;
+
+export type ReportSectionKey = (typeof REPORT_SECTION_CATALOG)[number]["key"];
+
 const reportSchema = z.object({
   title: z.string().min(3),
   sections: z
@@ -15,13 +34,14 @@ const reportSchema = z.object({
         content: z.string(),
       })
     )
-    .length(13),
+    .min(1),
 });
 
 export async function generateResearchReportWithStats(params: {
   projectId: string;
   workspaceId: string;
   userId?: string | null;
+  selectedSectionKeys?: string[];
   stats: {
     totalSubmissions: number;
     formSubmissions: number;
@@ -39,30 +59,54 @@ export async function generateResearchReportWithStats(params: {
   const full = await getFullProject(params.projectId, params.workspaceId);
   if (!full) throw new Error("Project not found");
 
-  const themes = await db.queryAll(
-    "SELECT * FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
-    params.projectId
-  );
+  const validKeys = new Set<string>(REPORT_SECTION_CATALOG.map((s) => s.key));
+  const requestedCatalog =
+    params.selectedSectionKeys && params.selectedSectionKeys.length > 0
+      ? REPORT_SECTION_CATALOG.filter((s) =>
+          params.selectedSectionKeys!.includes(s.key) && validKeys.has(s.key)
+        )
+      : [...REPORT_SECTION_CATALOG];
+  const activeCatalog =
+    requestedCatalog.length > 0 ? requestedCatalog : [...REPORT_SECTION_CATALOG];
 
-  const insights = await db.queryAll(
-    "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
-    params.projectId
-  );
-
-  const evidenceRows = await db.queryAll(
-    `SELECT te.quote, te.respondent_code, te.submission_id, t.name as theme_name
-     FROM theme_evidence te
-     JOIN themes t ON t.id = te.theme_id
-     WHERE t.project_id = ? AND t.is_excluded = 0
-     LIMIT 20`,
-    params.projectId
-  );
+  const [themes, insights, evidenceRows, contradictionRows] = await Promise.all([
+    db.queryAll(
+      "SELECT * FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+      params.projectId
+    ),
+    db.queryAll(
+      "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+      params.projectId
+    ),
+    db.queryAll(
+      `SELECT te.quote, te.respondent_code, te.submission_id, t.name as theme_name
+       FROM theme_evidence te
+       JOIN themes t ON t.id = te.theme_id
+       WHERE t.project_id = ? AND t.is_excluded = 0
+       LIMIT 24`,
+      params.projectId
+    ),
+    db.queryAll(
+      `SELECT sc.description, sc.evidence_quote, r.anonymous_code
+       FROM session_context sc
+       JOIN collection_sessions cs ON cs.id = sc.session_id
+       JOIN respondents r ON r.id = cs.respondent_id
+       WHERE cs.project_id = ? AND sc.provenance_type = 'contradiction'
+       ORDER BY sc.created_at DESC LIMIT 12`,
+      params.projectId
+    ),
+  ]);
 
   const justifyAdvancedReasoning =
     (params.stats.formSubmissions > 0 &&
       params.stats.conversationalSubmissions > 0 &&
       params.stats.totalSubmissions >= 5) ||
-    themes.length >= 5;
+    themes.length >= 5 ||
+    contradictionRows.length >= 2;
+
+  const sectionSpecList = activeCatalog
+    .map((s, i) => `${i + 1}. key="${s.key}" — "${i + 1}. ${s.label}"`)
+    .join("\n");
 
   const live = await executeStructuredAi({
     service: "ReportGenerationService",
@@ -70,26 +114,33 @@ export async function generateResearchReportWithStats(params: {
     escalation: justifyAdvancedReasoning
       ? {
           reason: "deep_reasoning_required",
-          detail: `Multi-mode or multi-theme report synthesis (n=${params.stats.totalSubmissions}, themes=${themes.length})`,
+          detail: `Multi-mode or complex synthesis (n=${params.stats.totalSubmissions}, themes=${themes.length}, contradictions=${contradictionRows.length})`,
           reasoningEffort: "high",
         }
       : undefined,
     systemPrompt: `You are CCR Forms' ReportGenerationService.
-Generate a rigorous 13-section CCR Forms Research Report as JSON: { "title": string, "sections": [{ "key": string, "title": string, "content": string }] }.
-Sections MUST be in this exact order:
-1. Research Title, 2. Executive Summary, 3. Research Objectives, 4. Methodology, 5. Respondent Overview, 6. Structured Findings, 7. Thematic Analysis, 8. Statistical Summaries, 9. Contextual Insights, 10. Inferences and Hypotheses, 11. Limitations, 12. Recommendations, 13. Supporting Evidence.
-EPISTEMIC RULES:
-- Strictly distinguish explicit respondent statements, clarified respondent statements, observed patterns, AI-generated interpretations, and unverified hypotheses.
-- Never invent statistics, sample sizes, or respondent quotes. Cite actual respondent_codes (e.g., RESP-1001) and verbatim quotes from the input.`,
+Generate a rigorous, evidence-grounded CCR Forms Research Report as JSON: { "title": string, "sections": [{ "key": string, "title": string, "content": string }] }.
+Include EXACTLY these requested sections in this exact order:
+${sectionSpecList}
+
+EPISTEMIC & INTEGRITY RULES:
+- Strictly separate direct observations, descriptive statistics, identified themes, AI interpretations, unverified hypotheses, contradictions, and recommendations.
+- Never invent statistics, sample sizes, significance claims, or respondent quotes.
+- Cite actual respondent_codes (e.g., RESP-1001) and verbatim quotes from the input.
+- Explicitly note small sample size, missingness, and single-mode limitations where applicable.`,
     userPrompt: JSON.stringify({
       project: full.project,
       objectives: full.objectives,
       dimensions: full.dimensions,
       stats: params.stats,
       themes,
+      contradictions: contradictionRows,
       insights: insights.map((i) => ({
-        ...i,
         category: normalizeInsightCategory(String(i.category)),
+        title: String(i.title ?? ""),
+        description: String(i.description ?? ""),
+        confidence_level: String(i.confidence_level ?? ""),
+        confidence_explanation: String(i.confidence_explanation ?? ""),
       })),
       evidence: evidenceRows,
     }),
@@ -145,136 +196,107 @@ EPISTEMIC RULES:
               return `• ${qs.questionTitle} (n=${qs.sampleSize}, missing=${qs.missingCount}): most common = "${top?.label ?? "N/A"}" (${top?.percentage ?? 0}%).`;
             })
             .join("\n")
-        : "No quantitative form items with responses available yet; descriptive statistics will populate as form responses arrive.";
+        : "No quantitative form items with responses available yet; descriptive statistics will populate as structured responses arrive.";
 
-    sections = [
-      { key: "title", title: "1. Research Title", content: reportTitle },
-      {
-        key: "executive_summary",
-        title: "2. Executive Summary",
-        content: `This report synthesizes n = ${stats.totalSubmissions} total submissions (${stats.formSubmissions} traditional form, ${stats.conversationalSubmissions} conversational interview) collected under "${full.project.title}". Analysis identified ${themes.length} active research themes and ${insights.length} evidence-linked insights across all five epistemic tiers.`,
-      },
-      {
-        key: "objectives",
-        title: "3. Research Objectives",
-        content:
-          full.objectives.length > 0
-            ? full.objectives
-                .map(
-                  (o, i) =>
-                    `${i + 1}. ${o.title}${o.description ? ` — ${o.description}` : ""}`
-                )
-                .join("\n")
-            : full.project.description ||
-              "Explore structured respondent experiences and themes.",
-      },
-      {
-        key: "methodology",
-        title: "4. Methodology",
-        content: `Data was collected via CCR Forms (mode: ${full.project.collection_mode.replace(
-          /_/g,
-          " "
-        )}). All raw answers and interview transcripts were stored immutably before structured extraction and thematic synthesis, preserving separation between explicit/clarified respondent statements and AI interpretations.`,
-      },
-      {
-        key: "respondent_overview",
-        title: "5. Respondent Overview",
-        content: `Total sample size: n = ${stats.totalSubmissions}.\n• Traditional Form submissions: ${stats.formSubmissions}\n• Conversational AI interviews: ${stats.conversationalSubmissions}\n• Average completion duration: ${
-          stats.avgDurationSeconds
-            ? `${stats.avgDurationSeconds} seconds`
-            : "Not recorded"
-        }.`,
-      },
-      {
-        key: "structured_findings",
-        title: "6. Structured Findings",
-        content:
-          explicitAndClarified.length > 0
-            ? explicitAndClarified
-                .map(
-                  (i) =>
-                    `• [${i.canonicalCategory.replace(/_/g, " ")}] ${i.title}: ${i.description}`
-                )
-                .join("\n")
-            : "Run Response Processing after collecting submissions to populate structured findings.",
-      },
-      {
-        key: "thematic_analysis",
-        title: "7. Thematic Analysis",
-        content:
-          themes.length > 0
-            ? themes
-                .map(
-                  (t, i) =>
-                    `${i + 1}. ${t.name} — ${t.frequency_count} respondent(s) (${t.respondent_percentage}%): ${t.description}`
-                )
-                .join("\n")
-            : "No active themes extracted yet.",
-      },
-      {
-        key: "statistical_summaries",
-        title: "8. Statistical Summaries",
-        content: `${statsText}\n\nNote: Descriptive statistics only. Sample representativeness and inferential significance are not claimed.`,
-      },
-      {
-        key: "contextual_insights",
-        title: "9. Contextual Insights",
-        content:
-          stats.conversationalSubmissions > 0
-            ? `Conversational interviews (${stats.conversationalSubmissions} sessions) supplied clarified respondent statements and verbatim explanations across ${full.dimensions.length} configured research dimensions.`
-            : "No conversational interview transcripts were included in this wave; enabling Respondent Choice mode can add deeper qualitative context.",
-      },
-      {
-        key: "inferences_hypotheses",
-        title: "10. Inferences and Hypotheses",
-        content:
-          speculativeInsights.length > 0
-            ? speculativeInsights
-                .map(
-                  (i) =>
-                    `• [${i.canonicalCategory.replace(/_/g, " ")}] ${i.title}: ${i.description} (${i.confidence_explanation})`
-                )
-                .join("\n")
-            : "No speculative interpretations or unverified hypotheses generated yet.",
-      },
-      {
-        key: "limitations",
-        title: "11. Limitations",
-        content: `Current sample size is n = ${stats.totalSubmissions}${
-          full.project.is_demo
-            ? " (includes clearly labeled sample demonstration records)"
-            : ""
-        }. Findings should be treated as descriptive and exploratory until validated on a larger, representative sample.`,
-      },
-      {
-        key: "recommendations",
-        title: "12. Recommendations",
-        content:
-          themes.length > 0
-            ? themes
-                .slice(0, 3)
-                .map(
-                  (t, i) =>
-                    `${i + 1}. Prioritize intervention design and follow-up validation around "${t.name}" (${t.respondent_percentage}% prevalence).`
-                )
-                .join("\n")
-            : "1. Collect additional responses across both form and conversational modes before finalizing operational recommendations.",
-      },
-      {
-        key: "supporting_evidence",
-        title: "13. Supporting Evidence",
-        content:
-          evidenceRows.length > 0
-            ? evidenceRows
-                .slice(0, 12)
-                .map(
-                  (e) =>
-                    `• [${e.respondent_code} · ${e.theme_name}]: "${e.quote}"`
-                )
-                .join("\n")
-            : "No verbatim quotes linked yet.",
-      },
-    ];
+    const contentMap: Record<ReportSectionKey, string> = {
+      executive_summary: `This report synthesizes n = ${stats.totalSubmissions} total submissions (${stats.formSubmissions} traditional form, ${stats.conversationalSubmissions} conversational AI interview) collected under "${full.project.title}". Analysis identified ${themes.length} active research themes, ${insights.length} evidence-linked insights, and ${contradictionRows.length} surfaced contradiction(s).`,
+      research_background:
+        full.project.description ||
+        `Study "${full.project.title}" conducted via CCR Forms to capture structured and contextual respondent evidence.`,
+      objectives:
+        full.objectives.length > 0
+          ? full.objectives
+              .map(
+                (o, i) =>
+                  `${i + 1}. ${o.title}${o.description ? ` — ${o.description}` : ""}`
+              )
+              .join("\n")
+          : "Explore structured respondent experiences and themes.",
+      methodology: `Data was collected via CCR Forms (mode: ${full.project.collection_mode.replace(
+        /_/g,
+        " "
+      )}). All raw answers and interview transcripts remain immutable prior to extraction and synthesis, maintaining strict separation between respondent statements and AI-generated interpretations.`,
+      respondent_characteristics: `Total sample size: n = ${stats.totalSubmissions}.\n• Traditional Form submissions: ${stats.formSubmissions}\n• Conversational AI interviews: ${stats.conversationalSubmissions}\n• Average completion duration: ${
+        stats.avgDurationSeconds ? `${stats.avgDurationSeconds} seconds` : "Not recorded"
+      }.`,
+      descriptive_statistics: `${statsText}\n\nNote: Descriptive statistics only. No inferential significance or causal relationship is claimed.`,
+      thematic_analysis:
+        themes.length > 0
+          ? themes
+              .map(
+                (t, i) =>
+                  `${i + 1}. ${t.name} — ${t.frequency_count} respondent(s) (${t.respondent_percentage}%): ${t.description}`
+              )
+              .join("\n")
+          : "No active themes extracted yet.",
+      key_findings:
+        explicitAndClarified.length > 0
+          ? explicitAndClarified
+              .map(
+                (i) =>
+                  `• [${i.canonicalCategory.replace(/_/g, " ")}] ${i.title}: ${i.description}`
+              )
+              .join("\n")
+          : "Run Insights processing after collecting submissions to populate evidence-linked findings.",
+      cross_group_comparisons:
+        stats.formSubmissions > 0 && stats.conversationalSubmissions > 0
+          ? `Responses span both Traditional Form (n=${stats.formSubmissions}) and Conversational AI (n=${stats.conversationalSubmissions}) modes. Subgroups with fewer than n=3 respondents are anonymity-protected; descriptive differences do not imply causation.`
+          : `All collected submissions currently come from a single mode (${
+              stats.conversationalSubmissions > 0 ? "conversational" : "traditional form"
+            }). Enable Respondent Choice mode to enable cross-mode comparison.`,
+      contradictions:
+        contradictionRows.length > 0
+          ? contradictionRows
+              .map(
+                (c) =>
+                  `• [${c.anonymous_code}] ${c.description} — Quote: "${c.evidence_quote}"`
+              )
+              .join("\n")
+          : "No direct intra-respondent contradictions have been flagged in the collected dataset so far.",
+      limitations: [
+        `• Sample size: n = ${stats.totalSubmissions}${
+          stats.totalSubmissions < 10
+            ? " (small exploratory sample; not statistically representative)."
+            : "."
+        }`,
+        stats.formSubmissions === 0 || stats.conversationalSubmissions === 0
+          ? "• Collection-mode coverage: data comes from a single collection interface."
+          : "• Multi-mode collection: form and conversational responses reflect different prompting depth.",
+        "• Correlation vs. causation: descriptive themes and frequencies do not establish causal mechanisms.",
+      ].join("\n"),
+      interpretations:
+        speculativeInsights.length > 0
+          ? speculativeInsights
+              .map(
+                (i) =>
+                  `• [${i.canonicalCategory.replace(/_/g, " ")}] ${i.title}: ${i.description} (${i.confidence_explanation})`
+              )
+              .join("\n")
+          : "No AI interpretations or unverified hypotheses generated yet.",
+      recommendations:
+        themes.length > 0
+          ? themes
+              .slice(0, 3)
+              .map(
+                (t, i) =>
+                  `${i + 1}. Investigate and design targeted follow-ups around "${t.name}" (${t.respondent_percentage}% prevalence).`
+              )
+              .join("\n")
+          : "1. Collect additional responses across planned research dimensions before finalizing recommendations.",
+      appendices:
+        evidenceRows.length > 0
+          ? evidenceRows
+              .slice(0, 14)
+              .map((e) => `• [${e.respondent_code} · ${e.theme_name}]: "${e.quote}"`)
+              .join("\n")
+          : "No verbatim supporting quotes linked yet.",
+    };
+
+    sections = activeCatalog.map((spec, idx) => ({
+      key: spec.key,
+      title: `${idx + 1}. ${spec.label}`,
+      content: contentMap[spec.key],
+    }));
 
     recordAiUsage({
       service: "ReportGenerationService",
@@ -323,6 +345,7 @@ EPISTEMIC RULES:
     metadata: {
       title: reportTitle,
       project: full.project.title,
+      sectionCount: sections.length,
       provider: provider ?? "demo",
       model: model ?? "demo-report-synthesizer",
     },
@@ -333,4 +356,5 @@ EPISTEMIC RULES:
 
 export const ReportGenerationService = {
   generateResearchReportWithStats,
+  REPORT_SECTION_CATALOG,
 };

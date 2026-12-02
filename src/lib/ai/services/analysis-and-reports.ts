@@ -571,10 +571,156 @@ export async function computeResearchCoverageAndComparison(projectId: string): P
   };
 }
 
+export interface SurfacedContradiction {
+  id: string;
+  respondentCode: string;
+  source: "interview_context" | "extracted_finding";
+  description: string;
+  quote: string;
+  createdAt: string;
+}
+
+export interface AnalyticalLimitation {
+  code: string;
+  severity: "info" | "warning";
+  title: string;
+  detail: string;
+}
+
+export async function computeContradictionsAndLimitations(projectId: string): Promise<{
+  contradictions: SurfacedContradiction[];
+  analyticalLimitations: AnalyticalLimitation[];
+}> {
+  const db = await getDb();
+  const full = await getFullProject(projectId);
+
+  const [ctxRows, findingRows, subs] = await Promise.all([
+    db.queryAll(
+      `SELECT sc.id, sc.description, sc.evidence_quote, sc.created_at, r.anonymous_code
+       FROM session_context sc
+       JOIN collection_sessions cs ON cs.id = sc.session_id
+       JOIN respondents r ON r.id = cs.respondent_id
+       WHERE cs.project_id = ? AND sc.provenance_type = 'contradiction'
+       ORDER BY sc.created_at DESC LIMIT 20`,
+      projectId
+    ),
+    db.queryAll(
+      `SELECT ef.id, ef.content, ef.evidence_quote, ef.created_at, r.anonymous_code
+       FROM extracted_findings ef
+       JOIN submissions s ON s.id = ef.submission_id
+       JOIN respondents r ON r.id = s.respondent_id
+       WHERE ef.project_id = ? AND ef.finding_type = 'contradiction'
+       ORDER BY ef.created_at DESC LIMIT 20`,
+      projectId
+    ),
+    db.queryAll(
+      "SELECT id, collection_mode, status, processing_status, duration_seconds FROM submissions WHERE project_id = ?",
+      projectId
+    ),
+  ]);
+
+  const contradictions: SurfacedContradiction[] = [
+    ...ctxRows.map((c) => ({
+      id: `ctx-${String(c.id)}`,
+      respondentCode: String(c.anonymous_code),
+      source: "interview_context" as const,
+      description: String(c.description),
+      quote: String(c.evidence_quote ?? ""),
+      createdAt: String(c.created_at),
+    })),
+    ...findingRows.map((f) => ({
+      id: `ef-${String(f.id)}`,
+      respondentCode: String(f.anonymous_code),
+      source: "extracted_finding" as const,
+      description: String(f.content),
+      quote: String(f.evidence_quote ?? ""),
+      createdAt: String(f.created_at),
+    })),
+  ];
+
+  const limitations: AnalyticalLimitation[] = [];
+  const total = subs.length;
+  const formCount = subs.filter((s) => s.collection_mode !== "conversational").length;
+  const convCount = subs.filter((s) => s.collection_mode === "conversational").length;
+  const pendingCount = subs.filter((s) => s.processing_status === "pending" || s.processing_status === "failed").length;
+  const quickCount = subs.filter((s) => s.duration_seconds !== null && Number(s.duration_seconds) > 0 && Number(s.duration_seconds) < 15).length;
+
+  if (total === 0) {
+    limitations.push({
+      code: "no_data",
+      severity: "warning",
+      title: "No responses collected yet",
+      detail: "Collect respondent submissions before drawing descriptive or thematic conclusions.",
+    });
+  } else if (total < 10) {
+    limitations.push({
+      code: "small_sample",
+      severity: "warning",
+      title: `Small exploratory sample (n = ${total})`,
+      detail: "Findings are descriptive and qualitative only; statistical generalizability and inferential significance cannot be claimed.",
+    });
+  }
+
+  if (total > 0 && (formCount === 0 || convCount === 0)) {
+    limitations.push({
+      code: "single_mode",
+      severity: "info",
+      title: "Single collection mode represented",
+      detail:
+        convCount === 0
+          ? "All submissions came from structured forms without conversational follow-up clarification."
+          : "All submissions came from conversational interviews without structured quantitative form baselines.",
+    });
+  }
+
+  if (pendingCount > 0) {
+    limitations.push({
+      code: "unprocessed_submissions",
+      severity: "warning",
+      title: `${pendingCount} submission(s) pending or failed AI extraction`,
+      detail: "Original raw responses are preserved intact. Re-run Insights processing to include pending records.",
+    });
+  }
+
+  if (quickCount > 0) {
+    limitations.push({
+      code: "rapid_responses",
+      severity: "info",
+      title: `${quickCount} rapid submission(s) under 15 seconds`,
+      detail: "Very fast completions may indicate brief or low-detail responses; inspect raw records before weighting.",
+    });
+  }
+
+  // Lightweight leading-question phrasing check
+  const leadingQuestions = (full?.questions ?? []).filter((q) =>
+    /\b(don't you agree|wouldn't you say|obviously|clearly|how bad|how great|why do you hate)\b/i.test(
+      q.title
+    )
+  );
+  if (leadingQuestions.length > 0) {
+    limitations.push({
+      code: "leading_phrasing",
+      severity: "warning",
+      title: `${leadingQuestions.length} question(s) may contain leading phrasing`,
+      detail: `Review wording on: "${leadingQuestions[0].title.slice(0, 80)}" to reduce response bias.`,
+    });
+  }
+
+  limitations.push({
+    code: "non_causal",
+    severity: "info",
+    title: "Correlation does not imply causation",
+    detail: "Co-occurring themes and descriptive statistics summarize reported patterns without establishing causal relationships.",
+  });
+
+  return { contradictions, analyticalLimitations: limitations };
+}
+
 export async function generateResearchReport(params: {
   projectId: string;
   workspaceId: string;
   userId?: string | null;
+  selectedSectionKeys?: string[];
 }): Promise<{
   reportId: string;
   simulated: boolean;

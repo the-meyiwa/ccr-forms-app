@@ -457,7 +457,70 @@ export default function DashboardPage() {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile Card Layout for Recent Projects */}
+            <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+              {(data?.recentProjects ?? []).map((p) => (
+                <div key={p.id} className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <Link
+                        href={`/projects/${p.id}`}
+                        className="font-semibold text-[13px] text-[var(--text-primary)] hover:underline break-words"
+                      >
+                        {p.title}
+                      </Link>
+                      {p.folder_name && (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {p.folder_name}
+                        </div>
+                      )}
+                    </div>
+                    <Badge
+                      variant={
+                        p.status === "published"
+                          ? "green"
+                          : p.status === "closed"
+                          ? "red"
+                          : "neutral"
+                      }
+                    >
+                      {p.status}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={p.collection_mode === "form_only" ? "neutral" : "teal"}>
+                        {MODE_LABELS[p.collection_mode] ?? p.collection_mode}
+                      </Badge>
+                      <span className="font-mono">{p.response_count} resp.</span>
+                      <span>· {formatRelativeTime(p.updated_at)}</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Link href={`/projects/${p.id}?tab=builder`}>
+                        <Button variant="ghost" size="xs">Edit</Button>
+                      </Link>
+                      <Link href={`/projects/${p.id}?tab=insights`}>
+                        <Button variant="ghost" size="xs">Insights</Button>
+                      </Link>
+                      {p.status === "published" && (
+                        <Link
+                          href={`/c/${p.slug}`}
+                          target="_blank"
+                          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          aria-label="Open public link"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
@@ -544,6 +607,7 @@ export default function DashboardPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
     </div>

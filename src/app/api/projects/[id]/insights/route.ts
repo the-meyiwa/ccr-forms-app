@@ -4,6 +4,7 @@ import { getAuthSession } from "@/lib/auth";
 import { getDb, newId, nowIso } from "@/lib/db/sqlite";
 import { getFullProject } from "@/lib/db/projects";
 import {
+  computeContradictionsAndLimitations,
   computeDescriptiveStats,
   computeResearchCoverageAndComparison,
   runProjectIntelligencePipeline,
@@ -87,9 +88,10 @@ export async function GET(
     created_at: String(i.created_at),
   }));
 
-  const [stats, coverageAndComparison, lastAudit] = await Promise.all([
+  const [stats, coverageAndComparison, contradictionsAndLimitations, lastAudit] = await Promise.all([
     computeDescriptiveStats(id),
     computeResearchCoverageAndComparison(id),
+    computeContradictionsAndLimitations(id),
     db.queryOne(
       `SELECT metadata_json, created_at FROM audit_logs
        WHERE workspace_id = ? AND entity_id = ? AND action = 'insights.processed'
@@ -117,6 +119,8 @@ export async function GET(
     researchCoverage: coverageAndComparison.dimensionCoverage,
     emergentThemes: coverageAndComparison.emergentThemes,
     crossRespondent: coverageAndComparison.crossRespondent,
+    contradictions: contradictionsAndLimitations.contradictions,
+    analyticalLimitations: contradictionsAndLimitations.analyticalLimitations,
     lastProcessedMeta,
   });
 }

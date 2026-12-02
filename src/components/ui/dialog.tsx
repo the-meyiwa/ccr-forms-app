@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -74,12 +75,12 @@ export function Dialog({
     };
   }, [open, onClose]);
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
       className={cn(
-        "fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-4 transition-opacity",
+        "fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-2 sm:p-4 transition-opacity",
         visible
           ? "opacity-100 duration-[210ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
           : "opacity-0 duration-[160ms] ease-in pointer-events-none"
@@ -97,14 +98,14 @@ export function Dialog({
         tabIndex={-1}
         data-surface="dialog"
         className={cn(
-          "flex max-h-[88dvh] w-full flex-col rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none transition-[opacity,transform]",
+          "flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none transition-[opacity,transform]",
           visible
             ? "opacity-100 translate-y-0 duration-[210ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
             : "opacity-0 translate-y-2 duration-[160ms] ease-in",
           maxWidth
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-primary)] px-4 py-3.5 sm:px-5">
+        <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[var(--border-primary)] px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
             <h2
               id={titleId}
@@ -127,13 +128,14 @@ export function Dialog({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-primary)] px-4 py-3 sm:px-5 pb-safe sm:pb-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-primary)] px-4 py-3 sm:px-5 pb-safe sm:pb-3">
             {footer}
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

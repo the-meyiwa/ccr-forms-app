@@ -39,7 +39,7 @@ export default function TeamPage() {
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"admin" | "researcher" | "viewer">("researcher");
+  const [role, setRole] = useState<"admin" | "researcher" | "analyst" | "viewer">("researcher");
   const [inviting, setInviting] = useState(false);
 
   const canManage = currentUserRole === "owner" || currentUserRole === "admin";
@@ -111,7 +111,10 @@ export default function TeamPage() {
     }
   }
 
-  async function handleChangeRole(memberId: string, newRole: "admin" | "researcher" | "viewer") {
+  async function handleChangeRole(
+    memberId: string,
+    newRole: "admin" | "researcher" | "analyst" | "viewer"
+  ) {
     const res = await fetch("/api/workspace", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -197,7 +200,7 @@ export default function TeamPage() {
                             onChange={(e) =>
                               handleChangeRole(
                                 m.id,
-                                e.target.value as "admin" | "researcher" | "viewer"
+                                e.target.value as "admin" | "researcher" | "analyst" | "viewer"
                               )
                             }
                             className="h-7 text-[12px] py-0 w-28"
@@ -205,6 +208,7 @@ export default function TeamPage() {
                           >
                             <option value="admin">admin</option>
                             <option value="researcher">researcher</option>
+                            <option value="analyst">analyst</option>
                             <option value="viewer">viewer</option>
                           </Select>
                           <button
@@ -373,10 +377,11 @@ export default function TeamPage() {
               disabled={!canManage}
               value={role}
               onChange={(e) =>
-                setRole(e.target.value as "admin" | "researcher" | "viewer")
+                setRole(e.target.value as "admin" | "researcher" | "analyst" | "viewer")
               }
             >
               <option value="researcher">Researcher</option>
+              <option value="analyst">Analyst</option>
               <option value="admin">Admin</option>
               <option value="viewer">Viewer (Read-only)</option>
             </Select>

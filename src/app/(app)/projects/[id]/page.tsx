@@ -133,7 +133,7 @@ function ProjectDetailInner() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[22px] font-semibold tracking-tight leading-snug">
+            <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-tight leading-snug break-words">
               {data.project.title}
             </h1>
             <Badge
@@ -170,8 +170,8 @@ function ProjectDetailInner() {
         </div>
       </div>
 
-      {/* Horizontal Tab Bar */}
-      <div className="no-print flex flex-wrap items-center gap-0.5 border-b border-[var(--border-primary)]">
+      {/* Horizontal Tab Bar — single scrollable row on mobile, clean wrap on desktop */}
+      <div className="no-print -mx-4 px-4 sm:mx-0 sm:px-0 flex flex-nowrap sm:flex-wrap items-center gap-0.5 overflow-x-auto border-b border-[var(--border-primary)]">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;

@@ -37,9 +37,11 @@ import {
   type Theme,
 } from "@/types/domain";
 import type {
+  AnalyticalLimitation,
   CrossRespondentComparison,
   DescriptiveStatBlock,
   DimensionCoverageItem,
+  SurfacedContradiction,
 } from "@/lib/ai/services/analysis-and-reports";
 
 interface InsightsPayload {
@@ -61,6 +63,8 @@ interface InsightsPayload {
     respondentPercentage: number;
   }>;
   crossRespondent?: CrossRespondentComparison;
+  contradictions?: SurfacedContradiction[];
+  analyticalLimitations?: AnalyticalLimitation[];
   lastProcessedMeta?: {
     providers?: string[];
     themeModel?: string | null;
@@ -620,6 +624,83 @@ export function InsightsTab({ projectId }: { projectId: string }) {
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 2.8: Surfaced Contradictions & Analytical Limitations (Phase 5.C & 5.D) */}
+      {((data.contradictions && data.contradictions.length > 0) ||
+        (data.analyticalLimitations && data.analyticalLimitations.length > 0)) && (
+        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+              <div>
+                <h3 className="text-[14px] font-semibold">Contradictions & Tensions</h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Conflicting statements surfaced explicitly rather than silently resolved.
+                </p>
+              </div>
+              <Badge variant={data.contradictions && data.contradictions.length > 0 ? "amber" : "neutral"}>
+                {data.contradictions?.length ?? 0}
+              </Badge>
+            </div>
+            {!data.contradictions || data.contradictions.length === 0 ? (
+              <p className="text-[12px] text-[var(--text-muted)]">
+                No direct contradictions flagged across collected transcripts or responses.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {data.contradictions.map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded border border-[#F59E0B]/30 bg-[#F59E0B]/5 p-2.5 text-[12px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold">{c.respondentCode}</span>
+                      <Badge variant="amber">{c.source.replace(/_/g, " ")}</Badge>
+                    </div>
+                    <p className="text-[var(--text-primary)]">{c.description}</p>
+                    {c.quote && (
+                      <p className="border-l-2 border-[#F59E0B] pl-2 text-[11px] italic text-[var(--text-secondary)]">
+                        &ldquo;{c.quote}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+              <div>
+                <h3 className="text-[14px] font-semibold">Analytical Limitations</h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Methodological safeguards automatically audited against this dataset.
+                </p>
+              </div>
+              <Badge variant="neutral">{data.analyticalLimitations?.length ?? 0}</Badge>
+            </div>
+            <div className="space-y-2">
+              {(data.analyticalLimitations ?? []).map((lim) => (
+                <div
+                  key={lim.code}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 p-2.5 text-[12px] space-y-0.5"
+                >
+                  <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                        lim.severity === "warning" ? "bg-[#F59E0B]" : "bg-[#14B8A6]"
+                      }`}
+                    />
+                    <span>{lim.title}</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] pl-3">
+                    {lim.detail}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}

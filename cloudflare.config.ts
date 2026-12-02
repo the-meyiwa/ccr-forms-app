@@ -65,9 +65,12 @@ export default defineConfig({
       AI_TIMEOUT_MS: bindings.text("45000"),
       AI_MAX_RETRIES: bindings.text("2"),
 
-      NEXT_PUBLIC_APP_VERSION: bindings.text("1.1.0"),
-      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261202-v11"),
-      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-02T23:30:00Z"),
+      NEXT_PUBLIC_APP_VERSION: bindings.text("1.2.0"),
+      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261203-v12"),
+      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-03T00:05:00Z"),
+      APP_RELEASE_NOTES: bindings.text(
+        "Fixed GPT-6.2 Sol & Astra reasoning API support|Mobile-first dashboard, assistant, forms, and viewport-safe dialogs|Configurable 14-section reports with PDF, DOCX, XLSX, CSV, and JSON exports|Contradiction surfacing, analytical limitations, and Analyst role support"
+      ),
 
       NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),
       NEXT_PUBLIC_SUPABASE_URL: bindings.text(

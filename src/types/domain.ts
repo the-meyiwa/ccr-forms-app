@@ -93,7 +93,7 @@ export interface Workspace {
   description: string;
   is_public: boolean;
   owner_id: string;
-  role?: "owner" | "admin" | "researcher" | "viewer";
+  role?: "owner" | "admin" | "researcher" | "analyst" | "viewer";
   project_count?: number;
   member_count?: number;
   created_at: string;
@@ -104,7 +104,7 @@ export interface WorkspaceMember {
   id: string;
   workspace_id: string;
   user_id: string;
-  role: "owner" | "admin" | "researcher" | "viewer";
+  role: "owner" | "admin" | "researcher" | "analyst" | "viewer";
   user_name?: string;
   user_email?: string;
   user_handle?: string;

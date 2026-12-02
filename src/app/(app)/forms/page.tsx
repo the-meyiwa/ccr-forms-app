@@ -148,7 +148,97 @@ export default function AllFormsPage() {
           }
         />
       ) : (
-        <div className="overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+        <>
+          {/* Mobile Card Layout */}
+          <div className="space-y-2.5 md:hidden">
+            {projects.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <Link
+                      href={`/projects/${p.id}`}
+                      className="font-semibold text-[14px] hover:underline break-words"
+                    >
+                      {p.title}
+                    </Link>
+                    {p.description && (
+                      <p className="mt-0.5 text-[12px] text-[var(--text-secondary)] line-clamp-2">
+                        {p.description}
+                      </p>
+                    )}
+                  </div>
+                  <Badge
+                    variant={
+                      p.status === "published"
+                        ? "green"
+                        : p.status === "closed"
+                        ? "red"
+                        : "neutral"
+                    }
+                  >
+                    {p.status}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={p.collection_mode === "form_only" ? "neutral" : "teal"}>
+                      {p.collection_mode === "form_only"
+                        ? "Form"
+                        : p.collection_mode === "conversational_only"
+                        ? "Conversational"
+                        : "Respondent Choice"}
+                    </Badge>
+                    <span className="font-mono">{p.response_count ?? 0} resp.</span>
+                    <span>· {formatRelativeTime(p.updated_at)}</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {p.status === "published" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => copyLink(p.slug)}
+                          className="rounded p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          aria-label="Copy public link"
+                        >
+                          <Link2 className="h-4 w-4" />
+                        </button>
+                        <Link
+                          href={`/c/${p.slug}`}
+                          target="_blank"
+                          className="rounded p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          aria-label="Open public link"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                        </Link>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicate(p.id)}
+                      className="rounded p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      aria-label="Duplicate project"
+                    >
+                      <Copy className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(p)}
+                      className="rounded p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[#EF4444] cursor-pointer"
+                      aria-label="Delete project"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table Layout */}
+          <div className="hidden md:block overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
@@ -250,6 +340,7 @@ export default function AllFormsPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

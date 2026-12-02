@@ -43,12 +43,15 @@ export async function GET(
 }
 
 export async function POST(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.workspace.role === "viewer") {
+    return NextResponse.json({ error: "Viewers have read-only access." }, { status: 403 });
   }
   const { id } = await context.params;
   const full = await getFullProject(id, session.workspace.id);
@@ -57,10 +60,20 @@ export async function POST(
   }
 
   try {
+    const body = await req.json().catch(() => ({}));
+    const selectedSectionKeys =
+      body &&
+      typeof body === "object" &&
+      "sectionKeys" in body &&
+      Array.isArray(body.sectionKeys)
+        ? body.sectionKeys.map((k: unknown) => String(k))
+        : undefined;
+
     const result = await generateResearchReport({
       projectId: id,
       workspaceId: session.workspace.id,
       userId: session.user.id,
+      selectedSectionKeys,
     });
     return NextResponse.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {

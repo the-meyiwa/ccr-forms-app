@@ -105,7 +105,58 @@ export default function RespondentsPage() {
           description="Participant records appear automatically as form or conversational submissions are collected."
         />
       ) : (
-        <div className="overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+        <>
+          {/* Mobile Card View */}
+          <div className="space-y-2.5 md:hidden">
+            {filtered.map((r) => (
+              <div
+                key={r.id}
+                className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[13px] font-semibold">
+                      {r.anonymous_code}
+                    </div>
+                    {!r.is_anonymous && (
+                      <div className="text-[12px] text-[var(--text-secondary)] break-all">
+                        {r.display_name ?? "Identified"} {r.email ? `· ${r.email}` : ""}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(r)}
+                    className="rounded p-2 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[#EF4444] cursor-pointer"
+                    aria-label={`Delete respondent ${r.anonymous_code}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <Badge variant="neutral">
+                    {r.is_anonymous ? "Anonymous" : "Pseudonymous / Identified"}
+                  </Badge>
+                  {r.consent_given ? (
+                    <Badge variant="green">
+                      <ShieldCheck className="h-3 w-3" /> Consented
+                    </Badge>
+                  ) : (
+                    <Badge variant="amber">No consent</Badge>
+                  )}
+                  <span className="font-mono text-[var(--text-secondary)]">
+                    {r.submission_count ?? 0} submission(s)
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Last activity: {formatDateTime(r.last_submission_at ?? r.created_at)}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
@@ -163,6 +214,7 @@ export default function RespondentsPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

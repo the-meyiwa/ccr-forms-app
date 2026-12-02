@@ -96,9 +96,9 @@ export function ResponsesTab({ projectId }: { projectId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-1 gap-2">
-          <div className="relative flex-1 max-w-md">
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col sm:flex-row flex-1 gap-2">
+          <div className="relative flex-1 sm:max-w-md">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
             <Input
               value={search}
@@ -110,7 +110,7 @@ export function ResponsesTab({ projectId }: { projectId: string }) {
           <Select
             value={modeFilter}
             onChange={(e) => setModeFilter(e.target.value)}
-            className="w-40"
+            className="w-full sm:w-40"
             aria-label="Filter by collection mode"
           >
             <option value="all">All modes</option>
@@ -118,11 +118,23 @@ export function ResponsesTab({ projectId }: { projectId: string }) {
             <option value="conversational">Conversational</option>
           </Select>
         </div>
-        <a href={`/api/projects/${projectId}/submissions?format=csv`} download>
-          <Button variant="outline" size="sm">
-            <Download className="h-3.5 w-3.5" /> Export CSV
-          </Button>
-        </a>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <a href={`/api/projects/${projectId}/submissions?format=csv`} download>
+            <Button variant="outline" size="xs">
+              <Download className="h-3 w-3" /> CSV
+            </Button>
+          </a>
+          <a href={`/api/projects/${projectId}/submissions?format=xlsx`} download>
+            <Button variant="outline" size="xs">
+              <Download className="h-3 w-3" /> XLSX
+            </Button>
+          </a>
+          <a href={`/api/projects/${projectId}/submissions?format=json`} download>
+            <Button variant="outline" size="xs">
+              <Download className="h-3 w-3" /> JSON
+            </Button>
+          </a>
+        </div>
       </div>
 
       {loading ? (
@@ -138,7 +150,51 @@ export function ResponsesTab({ projectId }: { projectId: string }) {
           description="Publish your project and share the public link to start collecting form or conversational submissions."
         />
       ) : (
-        <div className="overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+        <>
+          {/* Mobile Card List */}
+          <div className="space-y-2.5 md:hidden">
+            {filtered.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => inspectSubmission(s.id)}
+                className="w-full text-left rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-3.5 space-y-2 hover:bg-[var(--bg-secondary)]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[13px] font-semibold">
+                    {s.respondent_code}
+                  </span>
+                  <Badge variant={s.collection_mode === "conversational" ? "teal" : "neutral"}>
+                    {s.collection_mode === "conversational" ? "Conversational" : "Form"}
+                  </Badge>
+                </div>
+                {s.summary && (
+                  <p className="text-[12px] text-[var(--text-secondary)] line-clamp-2">
+                    {s.summary}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <span>
+                    {formatDateTime(s.submitted_at)} · {formatDuration(s.duration_seconds)}
+                  </span>
+                  <Badge
+                    variant={
+                      s.processing_status === "processed"
+                        ? "green"
+                        : s.processing_status === "failed"
+                        ? "red"
+                        : "amber"
+                    }
+                  >
+                    {s.processing_status}
+                  </Badge>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
@@ -227,6 +283,7 @@ export function ResponsesTab({ projectId }: { projectId: string }) {
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       {/* Submission Inspector Modal */}
