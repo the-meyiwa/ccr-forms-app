@@ -188,7 +188,7 @@ export default function IntegrationsPage() {
           </p>
           <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50 p-3 font-mono text-[11px] space-y-1 text-[var(--text-secondary)]">
             <div>
-              Gemini: {gemini?.configured ? "Configured" : "Not configured"} · {gemini?.model ?? "gemini-2.5-flash"}
+              Gemini: {gemini?.configured ? "Configured" : "Not configured"} · {gemini?.model ?? "gemini-3.5-flash-lite"}
             </div>
             <div>
               OpenAI: {openai?.configured ? "Configured" : "Not configured"} · {openai?.model ?? "gpt-4o-mini"}

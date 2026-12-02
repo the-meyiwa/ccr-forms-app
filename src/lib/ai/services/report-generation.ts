@@ -82,7 +82,7 @@ EPISTEMIC RULES:
     }),
     schema: reportSchema,
     temperature: 0.25,
-    maxTokens: 2800,
+    maxTokens: 4096,
   });
 
   let reportTitle = `${full.project.title} — Research Synthesis Report`;

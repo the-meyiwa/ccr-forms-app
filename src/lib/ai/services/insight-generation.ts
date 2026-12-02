@@ -165,7 +165,7 @@ Return ONLY valid JSON: { "insights": [{ "category": "explicit_statement|clarifi
     userPrompt: JSON.stringify(evidencePayload),
     schema: insightGenerationSchema,
     temperature: 0.25,
-    maxTokens: 2000,
+    maxTokens: 3200,
   });
 
   if (live) {

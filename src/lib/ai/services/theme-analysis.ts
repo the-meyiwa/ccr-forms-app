@@ -144,7 +144,7 @@ Return ONLY valid JSON: { "themes": [{ "name": string, "description": string, "d
     }),
     schema: themeAnalysisSchema,
     temperature: 0.2,
-    maxTokens: 1800,
+    maxTokens: 3200,
   });
 
   if (live) {

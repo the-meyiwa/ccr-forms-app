@@ -55,7 +55,7 @@ export interface AiConfigurationStatus {
   warnings: string[];
 }
 
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta";
 
@@ -196,7 +196,7 @@ export async function getAiSystemConfig(): Promise<AiSystemConfig> {
     routing,
     fallbackEnabled: parseBool(fallbackRaw, true),
     crossValidationEnabled: parseBool(crossValidateRaw, false),
-    timeoutMs: parseClampedInt(timeoutRaw, 25000, 3000, 120000),
+    timeoutMs: parseClampedInt(timeoutRaw, 45000, 3000, 120000),
     maxRetries: parseClampedInt(retriesRaw, 2, 1, 4),
   };
 }

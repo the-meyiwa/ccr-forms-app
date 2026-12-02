@@ -27,7 +27,7 @@ export default defineConfig({
 
       // Non-secret AI model and task-routing configuration.
       // Secrets GEMINI_API_KEY and OPENAI_API_KEY are configured via Worker Secrets only.
-      GEMINI_MODEL: bindings.text("gemini-2.5-flash"),
+      GEMINI_MODEL: bindings.text("gemini-3.5-flash-lite"),
       GEMINI_BASE_URL: bindings.text(
         "https://generativelanguage.googleapis.com/v1beta"
       ),
@@ -45,7 +45,7 @@ export default defineConfig({
 
       AI_FALLBACK_ENABLED: bindings.text("true"),
       AI_CROSS_VALIDATE_ENABLED: bindings.text("false"),
-      AI_TIMEOUT_MS: bindings.text("25000"),
+      AI_TIMEOUT_MS: bindings.text("45000"),
       AI_MAX_RETRIES: bindings.text("2"),
       NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),
     },
