@@ -147,7 +147,7 @@ export function PublicCollectionClient({
       {!embedded && (
         <header className="border-b border-[var(--border-primary)]">
           <div className="mx-auto flex h-12 max-w-2xl items-center justify-between px-4">
-            <BrandLogo size="sm" showFormsLabel />
+            <BrandLogo size="sm" />
             <div className="flex items-center gap-2">
               {data?.project.collection_mode === "both" && selectedMode && (
                 <button

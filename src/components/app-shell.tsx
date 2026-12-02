@@ -150,7 +150,7 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
             <BrandLogo size="xs" className="shrink-0" />
           ) : (
             <div className="min-w-0">
-              <BrandLogo size="sm" showFormsLabel />
+              <BrandLogo size="sm" />
               <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] leading-tight">
                 {workspace.name}
               </div>
@@ -375,7 +375,7 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
             <Menu className="h-4 w-4" />
           </button>
           <Link href="/dashboard" aria-label="CCR Forms Dashboard">
-            <BrandLogo size="sm" showFormsLabel />
+            <BrandLogo size="sm" />
           </Link>
           <div className="flex items-center gap-1">
             <button

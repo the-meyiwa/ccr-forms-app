@@ -65,7 +65,7 @@ export default function OnboardingPage() {
     <div className="min-h-screen bg-[var(--bg-primary)] px-4 py-12 flex items-center justify-center">
       <div className="w-full max-w-2xl space-y-6">
         <div className="flex items-center gap-2.5">
-          <BrandLogo size="md" showFormsLabel />
+          <BrandLogo size="md" />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

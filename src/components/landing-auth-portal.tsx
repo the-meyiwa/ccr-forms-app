@@ -70,7 +70,7 @@ export function LandingAuthPortal() {
       <header className="border-b border-[var(--border-primary)]">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
           <Link href="/" className="flex items-center gap-2">
-            <BrandLogo size="md" showFormsLabel />
+            <BrandLogo size="md" />
           </Link>
           <div className="flex items-center gap-2">
             <Button

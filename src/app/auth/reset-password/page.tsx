@@ -74,7 +74,7 @@ export default function ResetPasswordPage() {
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
         <div className="mb-4">
-          <BrandLogo size="md" showFormsLabel />
+          <BrandLogo size="md" />
         </div>
         <h1 className="text-[20px] font-semibold tracking-tight">Reset password</h1>
         <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
