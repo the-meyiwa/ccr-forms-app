@@ -56,6 +56,12 @@ export default defineConfig({
       AI_TIMEOUT_MS: bindings.text("45000"),
       AI_MAX_RETRIES: bindings.text("2"),
       NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),
+      NEXT_PUBLIC_SUPABASE_URL: bindings.text(
+        "https://aomvlergbdlvmphmnsru.supabase.co"
+      ),
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: bindings.text(
+        "sb_publishable_m8U1sOpmjVRtnYbwku8Arw_HwQaTXY6"
+      ),
     },
   }),
 });

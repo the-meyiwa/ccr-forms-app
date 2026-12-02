@@ -176,7 +176,7 @@ export async function GET(req: Request) {
         warnings: ai.warnings,
       },
       supabase: {
-        configured: isSupabaseConfigured(),
+        configured: await isSupabaseConfigured(),
         localFallback:
           db.driver === "d1"
             ? "Cloudflare D1 (ccr-forms-db)"
