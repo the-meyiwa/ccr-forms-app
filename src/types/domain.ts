@@ -74,8 +74,13 @@ export interface User {
   id: string;
   email: string;
   name: string;
+  handle: string;
   avatar_url: string | null;
+  bio: string;
+  affiliation: string;
+  research_interests: string;
   intended_use: string | null;
+  is_public: boolean;
   onboarding_completed: boolean;
   created_at: string;
   updated_at: string;
@@ -85,7 +90,12 @@ export interface Workspace {
   id: string;
   name: string;
   slug: string;
+  description: string;
+  is_public: boolean;
   owner_id: string;
+  role?: "owner" | "admin" | "researcher" | "viewer";
+  project_count?: number;
+  member_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +107,8 @@ export interface WorkspaceMember {
   role: "owner" | "admin" | "researcher" | "viewer";
   user_name?: string;
   user_email?: string;
+  user_handle?: string;
+  user_affiliation?: string;
   created_at: string;
 }
 

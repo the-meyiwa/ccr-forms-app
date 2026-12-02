@@ -78,6 +78,12 @@ export async function PATCH(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (session.role === "viewer") {
+    return NextResponse.json(
+      { error: "Viewers have read-only access to this workspace." },
+      { status: 403 }
+    );
+  }
   const { id } = await context.params;
   const existing = await getFullProject(id, session.workspace.id);
   if (!existing) {
@@ -314,6 +320,12 @@ export async function DELETE(
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.role === "viewer") {
+    return NextResponse.json(
+      { error: "Viewers have read-only access to this workspace." },
+      { status: 403 }
+    );
   }
   const { id } = await context.params;
   const existing = await getFullProject(id, session.workspace.id);

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -26,11 +26,16 @@ import {
   LogOut,
   MessageSquare,
   SlidersHorizontal,
+  ChevronsUpDown,
+  Check,
+  Globe,
+  Lock,
+  Building2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Input, Label, Textarea } from "@/components/ui/form-controls";
+import { Input, Label, Switch, Textarea } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
 import { BrandLogo } from "@/components/brand-logo";
 import type { CollectionMode, DefaultInterface, User, Workspace } from "@/types/domain";
@@ -38,6 +43,7 @@ import type { CollectionMode, DefaultInterface, User, Workspace } from "@/types/
 interface AppShellProps {
   user: User;
   workspace: Workspace;
+  workspaces: Workspace[];
   children: React.ReactNode;
 }
 
@@ -49,6 +55,7 @@ const NAV_GROUPS = [
       { href: "/forms", label: "All Forms", icon: FileText },
       { href: "/folders", label: "Folders", icon: FolderOpen },
       { href: "/templates", label: "Templates", icon: LayoutTemplate },
+      { href: "/discover", label: "Discover", icon: Globe },
     ],
   },
   {
@@ -69,7 +76,7 @@ const NAV_GROUPS = [
   },
 ];
 
-export function AppShell({ user, workspace, children }: AppShellProps) {
+export function AppShell({ user, workspace, workspaces, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
@@ -78,6 +85,26 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+
+  // Workspace switcher + create workspace modal
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [switchingWs, setSwitchingWs] = useState(false);
+  const [createWsOpen, setCreateWsOpen] = useState(false);
+  const [wsName, setWsName] = useState("");
+  const [wsDesc, setWsDesc] = useState("");
+  const [wsPublic, setWsPublic] = useState(true);
+  const [creatingWs, setCreatingWs] = useState(false);
+  const wsDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (wsDropdownRef.current && !wsDropdownRef.current.contains(e.target as Node)) {
+        setWsMenuOpen(false);
+      }
+    }
+    if (wsMenuOpen) document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [wsMenuOpen]);
 
   const [newTitle, setNewTitle] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -94,6 +121,81 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
     });
     router.push("/");
     router.refresh();
+  }
+
+  async function handleSwitchWorkspace(workspaceId: string) {
+    if (workspaceId === workspace.id) {
+      setWsMenuOpen(false);
+      return;
+    }
+    setSwitchingWs(true);
+    try {
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "switch", workspaceId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Failed to switch workspace");
+      setWsMenuOpen(false);
+      setMobileOpen(false);
+      toast({
+        title: `Switched to ${data.workspace?.name ?? "workspace"}`,
+        variant: "success",
+      });
+      // Navigate to dashboard if currently inside a project belonging to the old workspace
+      if (pathname.startsWith("/projects/")) {
+        router.push("/dashboard");
+      }
+      router.refresh();
+    } catch (err) {
+      toast({
+        title: "Switch failed",
+        description: err instanceof Error ? err.message : "Could not switch workspace.",
+        variant: "error",
+      });
+    } finally {
+      setSwitchingWs(false);
+    }
+  }
+
+  async function handleCreateWorkspace(e: React.FormEvent) {
+    e.preventDefault();
+    if (!wsName.trim()) return;
+    setCreatingWs(true);
+    try {
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          name: wsName.trim(),
+          description: wsDesc.trim(),
+          isPublic: wsPublic,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not create workspace");
+      setCreateWsOpen(false);
+      setWsName("");
+      setWsDesc("");
+      setWsPublic(true);
+      toast({
+        title: "Workspace created",
+        description: `Now active in "${data.workspace?.name}".`,
+        variant: "success",
+      });
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      toast({
+        title: "Creation failed",
+        description: err instanceof Error ? err.message : "Try again.",
+        variant: "error",
+      });
+    } finally {
+      setCreatingWs(false);
+    }
   }
 
   async function handleCreateProject(e: React.FormEvent) {
@@ -149,12 +251,7 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           {collapsed && !isMobile ? (
             <BrandLogo size="xs" className="shrink-0" />
           ) : (
-            <div className="min-w-0">
-              <BrandLogo size="sm" />
-              <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] leading-tight">
-                {workspace.name}
-              </div>
-            </div>
+            <BrandLogo size="sm" />
           )}
         </Link>
         {isMobile ? (
@@ -181,6 +278,85 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           </button>
         )}
       </div>
+
+      {/* Multi-Workspace Switcher */}
+      {(!collapsed || isMobile) && (
+        <div className="relative border-b border-[var(--border-subtle)] px-2.5 py-2" ref={isMobile ? undefined : wsDropdownRef}>
+          <button
+            type="button"
+            onClick={() => setWsMenuOpen((o) => !o)}
+            disabled={switchingWs}
+            className="flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            aria-label="Switch workspace"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Building2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-medium leading-tight">
+                  {workspace.name}
+                </div>
+                <div className="truncate text-[10px] text-[var(--text-muted)] leading-tight">
+                  {workspaces.length} workspace{workspaces.length === 1 ? "" : "s"} ·{" "}
+                  {workspace.is_public ? "Public" : "Private"}
+                </div>
+              </div>
+            </div>
+            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          </button>
+
+          {wsMenuOpen && (
+            <div className="absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-50 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-md py-1">
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Switch Workspace
+              </div>
+              <div className="max-h-52 overflow-y-auto">
+                {workspaces.map((ws) => {
+                  const isActive = ws.id === workspace.id;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => handleSwitchWorkspace(ws.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] hover:bg-[var(--bg-hover)] cursor-pointer",
+                        isActive && "bg-[var(--bg-secondary)] font-medium"
+                      )}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate">{ws.name}</span>
+                          {ws.is_public ? (
+                            <Globe className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                          ) : (
+                            <Lock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {ws.role ?? "member"} · {ws.project_count ?? 0} project
+                          {(ws.project_count ?? 0) === 1 ? "" : "s"}
+                        </div>
+                      </div>
+                      {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#14B8A6]" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-1 border-t border-[var(--border-subtle)] pt-1 px-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWsMenuOpen(false);
+                    setCreateWsOpen(true);
+                  }}
+                  className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-[12px] font-medium text-[#0F766E] dark:text-[#2DD4BF] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New workspace
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Prominent Create New Action */}
       <div className="p-3">
@@ -287,7 +463,7 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           <Link
             href="/settings"
             className="flex min-w-0 items-center gap-2"
-            title={user.email}
+            title={`${user.name} (@${user.handle})`}
           >
             <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[11px] font-semibold">
               {user.name.slice(0, 1).toUpperCase()}
@@ -298,7 +474,7 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
                   {user.name}
                 </div>
                 <div className="truncate text-[11px] text-[var(--text-muted)] leading-tight">
-                  {user.email}
+                  @{user.handle}
                 </div>
               </div>
             )}
@@ -393,8 +569,62 @@ export function AppShell({ user, workspace, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="flex-1 min-w-0">{children}</main>
+        {/* Keying main by active workspace.id guarantees fresh workspace-scoped client state on switch */}
+        <main key={workspace.id} className="flex-1 min-w-0">
+          {children}
+        </main>
       </div>
+
+      {/* Create New Workspace Modal */}
+      <Dialog
+        open={createWsOpen}
+        onClose={() => setCreateWsOpen(false)}
+        title="Create new workspace"
+        description="Organize separate research labs, client engagements, or institutional departments under one account."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleCreateWorkspace} className="space-y-4">
+          <div>
+            <Label htmlFor="new-ws-name">Workspace name</Label>
+            <Input
+              id="new-ws-name"
+              required
+              value={wsName}
+              onChange={(e) => setWsName(e.target.value)}
+              placeholder="e.g. Health Policy Lab"
+            />
+          </div>
+          <div>
+            <Label htmlFor="new-ws-desc">Description (optional)</Label>
+            <Textarea
+              id="new-ws-desc"
+              value={wsDesc}
+              onChange={(e) => setWsDesc(e.target.value)}
+              placeholder="What research topics does this workspace cover?"
+              className="min-h-[64px]"
+            />
+          </div>
+          <label className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)]/40 p-3 text-[12px]">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                Publicly searchable workspace
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                Allow researchers and respondents to discover this workspace and its published studies in the public directory.
+              </div>
+            </div>
+            <Switch checked={wsPublic} onCheckedChange={setWsPublic} />
+          </label>
+          <div className="flex items-center justify-end gap-2 border-t border-[var(--border-primary)] pt-3">
+            <Button variant="outline" size="sm" onClick={() => setCreateWsOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" loading={creatingWs}>
+              Create Workspace
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Create New Project Modal */}
       <Dialog

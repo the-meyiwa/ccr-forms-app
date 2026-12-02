@@ -170,15 +170,17 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)]/60 px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)]">
-            <Database className="h-3.5 w-3.5" />
-            <span>Include sample data</span>
-            <Switch
-              checked={includeDemo}
-              onCheckedChange={setIncludeDemo}
-              aria-label="Toggle sample demo data"
-            />
-          </label>
+          {data && (data.metrics.demoProjects > 0 || data.metrics.demoResponses > 0) && (
+            <label className="inline-flex items-center gap-2 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)]/60 px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)]">
+              <Database className="h-3.5 w-3.5" />
+              <span>Include sample data</span>
+              <Switch
+                checked={includeDemo}
+                onCheckedChange={setIncludeDemo}
+                aria-label="Toggle sample demo data"
+              />
+            </label>
+          )}
           <Link href="/assistant">
             <Button variant="ai" size="sm">
               <Sparkles className="h-3.5 w-3.5" />

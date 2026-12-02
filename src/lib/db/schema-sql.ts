@@ -4,8 +4,13 @@ export const INITIAL_SCHEMA_STATEMENTS: string[] = [
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     name TEXT NOT NULL,
+    handle TEXT UNIQUE,
     avatar_url TEXT,
+    bio TEXT NOT NULL DEFAULT '',
+    affiliation TEXT NOT NULL DEFAULT '',
+    research_interests TEXT NOT NULL DEFAULT '',
     intended_use TEXT,
+    is_public INTEGER NOT NULL DEFAULT 1,
     onboarding_completed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -14,6 +19,7 @@ export const INITIAL_SCHEMA_STATEMENTS: string[] = [
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT UNIQUE NOT NULL,
+    active_workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
@@ -29,6 +35,8 @@ export const INITIAL_SCHEMA_STATEMENTS: string[] = [
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     slug TEXT UNIQUE NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    is_public INTEGER NOT NULL DEFAULT 1,
     owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -326,4 +334,22 @@ export const INITIAL_SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_ai_insights_project ON ai_insights(project_id, category)`,
   `CREATE INDEX IF NOT EXISTS idx_reports_project ON reports(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_logs_workspace ON audit_logs(workspace_id, created_at DESC)`,
+];
+
+/**
+ * Idempotent column upgrades for existing SQLite / Cloudflare D1 databases
+ * created before multi-workspace & public directory support.
+ */
+export const SCHEMA_UPGRADE_STATEMENTS: string[] = [
+  `ALTER TABLE users ADD COLUMN handle TEXT`,
+  `ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE users ADD COLUMN affiliation TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE users ADD COLUMN research_interests TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE users ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE auth_sessions ADD COLUMN active_workspace_id TEXT`,
+  `ALTER TABLE workspaces ADD COLUMN description TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE workspaces ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_handle ON users(handle) WHERE handle IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_users_public ON users(is_public, name)`,
+  `CREATE INDEX IF NOT EXISTS idx_workspaces_public ON workspaces(is_public, name)`,
 ];

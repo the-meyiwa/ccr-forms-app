@@ -67,6 +67,12 @@ export async function POST(req: Request) {
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (session.role === "viewer") {
+    return NextResponse.json(
+      { error: "Viewers cannot create projects in this workspace." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await req.json();

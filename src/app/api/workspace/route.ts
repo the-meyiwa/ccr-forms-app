@@ -1,7 +1,8 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
-import { getAuthSession } from "@/lib/auth";
+import { generateUniqueHandle, getAuthSession } from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
 import { getAiConfig, getAiUsageSummary, getRecentAiUsage } from "@/lib/ai/provider";
 import { isSupabaseConfigured } from "@/lib/supabase/server";
@@ -124,7 +125,7 @@ export async function GET(req: Request) {
 
   if (view === "team") {
     const members = await db.queryAll(
-      `SELECT wm.*, u.name as user_name, u.email as user_email
+      `SELECT wm.*, u.name as user_name, u.email as user_email, u.handle as user_handle, u.affiliation as user_affiliation
        FROM workspace_members wm
        JOIN users u ON u.id = wm.user_id
        WHERE wm.workspace_id = ?
@@ -154,7 +155,12 @@ export async function GET(req: Request) {
       created_at: String(a.created_at),
     }));
 
-    return NextResponse.json({ members, auditLogs });
+    return NextResponse.json({
+      members,
+      auditLogs,
+      currentUserRole: session.role,
+      currentUserId: session.user.id,
+    });
   }
 
   if (view === "integrations") {
@@ -197,9 +203,19 @@ export async function GET(req: Request) {
 const postSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("invite_member"),
-    name: z.string().min(2),
-    email: z.string().email(),
+    name: z.string().min(2).optional(),
+    email: z.string().email().optional(),
+    handle: z.string().min(2).optional(),
     role: z.enum(["admin", "researcher", "viewer"]),
+  }),
+  z.object({
+    action: z.literal("update_member_role"),
+    memberId: z.string().min(1),
+    role: z.enum(["admin", "researcher", "viewer"]),
+  }),
+  z.object({
+    action: z.literal("remove_member"),
+    memberId: z.string().min(1),
   }),
   z.object({
     action: z.literal("delete_respondent"),
@@ -227,25 +243,65 @@ export async function POST(req: Request) {
   const ts = nowIso();
 
   if (d.action === "invite_member") {
-    const email = d.email.trim().toLowerCase();
-    let user = await db.queryOne<{ id: string }>(
-      "SELECT id FROM users WHERE email = ?",
-      email
-    );
-
-    if (!user) {
-      const uid = newId();
-      await db.execute(
-        `INSERT INTO users (id, email, password_hash, name, onboarding_completed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?)`,
-        uid,
-        email,
-        bcrypt.hashSync("changeme123", 8),
-        d.name.trim(),
-        ts,
-        ts
+    if (session.role !== "owner" && session.role !== "admin") {
+      return NextResponse.json(
+        { error: "Only workspace owners or admins can add collaborators." },
+        { status: 403 }
       );
-      user = { id: uid };
+    }
+
+    let user: { id: string; email: string; name: string } | undefined;
+    if (d.handle) {
+      const cleanHandle = d.handle.replace(/^@/, "").trim().toLowerCase();
+      user = await db.queryOne<{ id: string; email: string; name: string }>(
+        "SELECT id, email, name FROM users WHERE handle = ?",
+        cleanHandle
+      );
+      if (!user) {
+        return NextResponse.json(
+          { error: `No researcher found with handle @${cleanHandle}.` },
+          { status: 404 }
+        );
+      }
+    } else if (d.email) {
+      const email = d.email.trim().toLowerCase();
+      user = await db.queryOne<{ id: string; email: string; name: string }>(
+        "SELECT id, email, name FROM users WHERE email = ?",
+        email
+      );
+
+      if (!user) {
+        if (!d.name || d.name.trim().length < 2) {
+          return NextResponse.json(
+            {
+              error:
+                "No existing account matches this email. Provide their full name to create an invited researcher record.",
+            },
+            { status: 400 }
+          );
+        }
+        const uid = newId();
+        const handle = await generateUniqueHandle(db, d.name.trim());
+        // Generate cryptographically random initial secret (never a weak hardcoded password)
+        const randomPassword = crypto.randomBytes(24).toString("hex");
+        await db.execute(
+          `INSERT INTO users (id, email, password_hash, name, handle, bio, affiliation, research_interests, is_public, onboarding_completed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, '', '', '', 1, 1, ?, ?)`,
+          uid,
+          email,
+          bcrypt.hashSync(randomPassword, 10),
+          d.name.trim(),
+          handle,
+          ts,
+          ts
+        );
+        user = { id: uid, email, name: d.name.trim() };
+      }
+    } else {
+      return NextResponse.json(
+        { error: "Provide an email address or researcher @handle." },
+        { status: 400 }
+      );
     }
 
     const existingMember = await db.queryOne(
@@ -256,7 +312,7 @@ export async function POST(req: Request) {
 
     if (existingMember) {
       return NextResponse.json(
-        { error: "This user is already a member of the workspace." },
+        { error: "This researcher is already a member of the workspace." },
         { status: 400 }
       );
     }
@@ -277,13 +333,88 @@ export async function POST(req: Request) {
       action: "team.member_added",
       entityType: "workspace_member",
       entityId: user.id,
-      metadata: { email, role: d.role },
+      metadata: { name: user.name, role: d.role },
     });
 
     return NextResponse.json({ ok: true });
   }
 
+  if (d.action === "update_member_role") {
+    if (session.role !== "owner" && session.role !== "admin") {
+      return NextResponse.json(
+        { error: "Only workspace owners or admins can change roles." },
+        { status: 403 }
+      );
+    }
+    const target = await db.queryOne<{ id: string; role: string; user_id: string }>(
+      "SELECT id, role, user_id FROM workspace_members WHERE id = ? AND workspace_id = ?",
+      d.memberId,
+      session.workspace.id
+    );
+    if (!target) {
+      return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+    if (target.role === "owner") {
+      return NextResponse.json(
+        { error: "Workspace owner role cannot be downgraded." },
+        { status: 400 }
+      );
+    }
+    await db.execute(
+      "UPDATE workspace_members SET role = ? WHERE id = ?",
+      d.role,
+      d.memberId
+    );
+    await logAudit({
+      workspaceId: session.workspace.id,
+      userId: session.user.id,
+      action: "team.role_updated",
+      entityType: "workspace_member",
+      entityId: target.user_id,
+      metadata: { role: d.role },
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "remove_member") {
+    if (session.role !== "owner" && session.role !== "admin") {
+      return NextResponse.json(
+        { error: "Only workspace owners or admins can remove members." },
+        { status: 403 }
+      );
+    }
+    const target = await db.queryOne<{ id: string; role: string; user_id: string }>(
+      "SELECT id, role, user_id FROM workspace_members WHERE id = ? AND workspace_id = ?",
+      d.memberId,
+      session.workspace.id
+    );
+    if (!target) {
+      return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+    if (target.role === "owner") {
+      return NextResponse.json(
+        { error: "Cannot remove the workspace owner." },
+        { status: 400 }
+      );
+    }
+    await db.execute("DELETE FROM workspace_members WHERE id = ?", d.memberId);
+    await logAudit({
+      workspaceId: session.workspace.id,
+      userId: session.user.id,
+      action: "team.member_removed",
+      entityType: "workspace_member",
+      entityId: target.user_id,
+    });
+    return NextResponse.json({ ok: true });
+  }
+
   if (d.action === "delete_respondent") {
+    if (session.role === "viewer") {
+      return NextResponse.json(
+        { error: "Viewers cannot delete respondent records." },
+        { status: 403 }
+      );
+    }
     await db.execute(
       "DELETE FROM respondents WHERE id = ? AND workspace_id = ?",
       d.respondentId,

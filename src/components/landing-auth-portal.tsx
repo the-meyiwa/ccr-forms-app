@@ -3,7 +3,15 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Sun, Moon, Sparkles, MessageSquare, FileText, BarChart3 } from "lucide-react";
+import {
+  ArrowRight,
+  Sun,
+  Moon,
+  MessageSquare,
+  FileText,
+  BarChart3,
+  Globe,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
@@ -13,10 +21,9 @@ export function LandingAuthPortal() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
-  const [email, setEmail] = useState("researcher@ccrforms.dev");
-  const [password, setPassword] = useState("demo1234");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -42,29 +49,6 @@ export function LandingAuthPortal() {
     }
   }
 
-  async function handleDemoEnter() {
-    setDemoLoading(true);
-    try {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "demo" }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Unable to open demo workspace");
-      router.push("/dashboard");
-      router.refresh();
-    } catch (err) {
-      toast({
-        title: "Demo access failed",
-        description: err instanceof Error ? err.message : "Please try again.",
-        variant: "error",
-      });
-    } finally {
-      setDemoLoading(false);
-    }
-  }
-
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       <header className="border-b border-[var(--border-primary)]">
@@ -73,6 +57,13 @@ export function LandingAuthPortal() {
             <BrandLogo size="md" />
           </Link>
           <div className="flex items-center gap-2">
+            <Link
+              href="/discover"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Directory
+            </Link>
             <Button
               variant="ghost"
               size="icon"
@@ -102,7 +93,7 @@ export function LandingAuthPortal() {
             Understanding responses.
           </h1>
           <p className="max-w-xl text-[15px] leading-relaxed text-[var(--text-secondary)]">
-            CCR Forms combines conventional structured forms with adaptive AI interviewing and
+            CCR Forms combines structured forms with adaptive AI interviewing and
             evidence-linked research intelligence — without ever confusing AI interpretations
             with respondent facts.
           </p>
@@ -132,21 +123,18 @@ export function LandingAuthPortal() {
           </div>
 
           <div className="pt-2 flex flex-wrap items-center gap-3">
-            <Button
-              variant="ai"
-              size="md"
-              onClick={handleDemoEnter}
-              loading={demoLoading}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Open Demo Research Workspace
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
+            <Link href="/auth/signup">
+              <Button variant="ai" size="md">
+                Create Research Workspace
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
             <Link
-              href="/c/student-academic-performance"
-              className="text-[13px] font-medium text-[var(--text-secondary)] underline underline-offset-4 hover:text-[var(--text-primary)]"
+              href="/discover"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-secondary)] underline underline-offset-4 hover:text-[var(--text-primary)]"
             >
-              Try live public respondent experience
+              <Globe className="h-3.5 w-3.5" />
+              Search public workspaces & researchers
             </Link>
           </div>
         </div>
@@ -157,7 +145,7 @@ export function LandingAuthPortal() {
               Sign in to CCR Forms
             </h2>
             <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
-              Use the pre-filled demo credentials or sign in with your researcher account.
+              Access your research workspaces, forms, interviews, and reports.
             </p>
 
             <form onSubmit={handleSignIn} className="mt-5 space-y-4">
@@ -167,6 +155,7 @@ export function LandingAuthPortal() {
                   id="signin-email"
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@institution.edu"
@@ -188,6 +177,7 @@ export function LandingAuthPortal() {
                   id="signin-password"
                   type="password"
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"

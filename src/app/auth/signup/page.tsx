@@ -13,6 +13,7 @@ export default function SignUpPage() {
   const { toast } = useToast();
   const [name, setName] = useState("");
   const [workspaceName, setWorkspaceName] = useState("");
+  const [affiliation, setAffiliation] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -30,6 +31,7 @@ export default function SignUpPage() {
           email,
           password,
           workspaceName: workspaceName || undefined,
+          affiliation: affiliation || undefined,
         }),
       });
       const data = await res.json();
@@ -52,12 +54,14 @@ export default function SignUpPage() {
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
         <div className="mb-5">
-          <BrandLogo size="md" />
+          <Link href="/">
+            <BrandLogo size="md" />
+          </Link>
         </div>
 
         <h1 className="text-[20px] font-semibold tracking-tight">Create your account</h1>
         <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
-          Set up a private research workspace for forms, conversational interviews, and analysis.
+          Set up your researcher account and initial workspace. You can create and switch between multiple workspaces anytime.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -66,13 +70,14 @@ export default function SignUpPage() {
             <Input
               id="signup-name"
               required
+              autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Dr. Ada Lovelace"
+              placeholder="Your full name"
             />
           </div>
           <div>
-            <Label htmlFor="signup-ws">Organization or workspace name</Label>
+            <Label htmlFor="signup-ws">Initial workspace name</Label>
             <Input
               id="signup-ws"
               value={workspaceName}
@@ -81,23 +86,34 @@ export default function SignUpPage() {
             />
           </div>
           <div>
+            <Label htmlFor="signup-affil">Affiliation / Institution (optional)</Label>
+            <Input
+              id="signup-affil"
+              value={affiliation}
+              onChange={(e) => setAffiliation(e.target.value)}
+              placeholder="e.g. University Department or Independent"
+            />
+          </div>
+          <div>
             <Label htmlFor="signup-email">Email</Label>
             <Input
               id="signup-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="ada@institute.org"
+              placeholder="name@institution.edu"
             />
           </div>
           <div>
-            <Label htmlFor="signup-password">Password (min. 6 characters)</Label>
+            <Label htmlFor="signup-password">Password (min. 8 characters)</Label>
             <Input
               id="signup-password"
               type="password"
               required
-              minLength={6}
+              minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"

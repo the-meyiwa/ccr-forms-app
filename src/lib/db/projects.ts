@@ -1,5 +1,4 @@
 import { getDb, newId, nowIso, logAudit, type SqlParam } from "./sqlite";
-import { ensureSeeded } from "./seed";
 import { safeJsonParse, slugify } from "@/lib/utils";
 import type {
   CollectionMode,
@@ -67,7 +66,6 @@ export async function getFullProject(
   projectId: string,
   workspaceId?: string
 ): Promise<FullProjectData | null> {
-  await ensureSeeded();
   const db = await getDb();
 
   const pRow = workspaceId
@@ -278,7 +276,6 @@ export async function getFullProject(
 export async function getFullProjectBySlug(
   slug: string
 ): Promise<FullProjectData | null> {
-  await ensureSeeded();
   const db = await getDb();
   const row = await db.queryOne<{ id: string }>(
     "SELECT id FROM projects WHERE slug = ?",
@@ -320,7 +317,6 @@ export async function createProjectRecord(params: {
     }>;
   }>;
 }): Promise<FullProjectData> {
-  await ensureSeeded();
   const db = await getDb();
   const ts = nowIso();
   const projectId = newId();

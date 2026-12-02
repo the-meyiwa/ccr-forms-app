@@ -18,7 +18,11 @@ export default async function AuthenticatedAppLayout({
   }
 
   return (
-    <AppShell user={session.user} workspace={session.workspace}>
+    <AppShell
+      user={session.user}
+      workspace={session.workspace}
+      workspaces={session.workspaces}
+    >
       {children}
     </AppShell>
   );

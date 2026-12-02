@@ -5,22 +5,28 @@ import {
   signInUser,
   signUpUser,
   clearSession,
-  signInDemoUser,
+  generateUniqueHandle,
 } from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit } from "@/lib/db/sqlite";
-import { ensureSeeded } from "@/lib/db/seed";
+import { slugify } from "@/lib/utils";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 
 export async function GET() {
   const session = await getAuthSession();
   if (!session) {
-    return NextResponse.json({ authenticated: false, user: null, workspace: null });
+    return NextResponse.json({
+      authenticated: false,
+      user: null,
+      workspace: null,
+      workspaces: [],
+    });
   }
   return NextResponse.json({
     authenticated: true,
     user: session.user,
     workspace: session.workspace,
+    workspaces: session.workspaces,
     role: session.role,
   });
 }
@@ -33,22 +39,27 @@ const actionSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("signup"),
-    name: z.string().min(2),
+    name: z.string().min(2).max(100),
     email: z.string().email(),
-    password: z.string().min(6),
-    workspaceName: z.string().optional(),
-  }),
-  z.object({
-    action: z.literal("demo"),
+    password: z.string().min(8, "Password must be at least 8 characters."),
+    workspaceName: z.string().max(100).optional(),
+    affiliation: z.string().max(140).optional(),
   }),
   z.object({
     action: z.literal("signout"),
   }),
   z.object({
     action: z.literal("onboarding"),
-    name: z.string().min(2),
-    workspaceName: z.string().min(2),
-    intendedUse: z.string().optional(),
+    name: z.string().min(2).max(100),
+    handle: z.string().min(2).max(40).optional(),
+    affiliation: z.string().max(140).optional(),
+    bio: z.string().max(500).optional(),
+    researchInterests: z.string().max(300).optional(),
+    isPublic: z.boolean().optional(),
+    workspaceName: z.string().min(2).max(100),
+    workspaceDescription: z.string().max(500).optional(),
+    workspaceIsPublic: z.boolean().optional(),
+    intendedUse: z.string().max(200).optional(),
   }),
   z.object({
     action: z.literal("request_reset"),
@@ -57,13 +68,20 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("confirm_reset"),
     token: z.string().min(6),
-    newPassword: z.string().min(6),
+    newPassword: z.string().min(8, "Password must be at least 8 characters."),
   }),
   z.object({
     action: z.literal("update_profile"),
-    name: z.string().min(2),
-    intendedUse: z.string().optional(),
-    workspaceName: z.string().min(2).optional(),
+    name: z.string().min(2).max(100),
+    handle: z.string().min(2).max(40).optional(),
+    affiliation: z.string().max(140).optional(),
+    bio: z.string().max(500).optional(),
+    researchInterests: z.string().max(300).optional(),
+    isPublic: z.boolean().optional(),
+    intendedUse: z.string().max(200).optional(),
+    workspaceName: z.string().min(2).max(100).optional(),
+    workspaceDescription: z.string().max(500).optional(),
+    workspaceIsPublic: z.boolean().optional(),
   }),
 ]);
 
@@ -81,8 +99,15 @@ export async function POST(req: Request) {
     const data = parsed.data;
 
     if (data.action === "signin") {
-      const session = await signInUser(data.email, data.password);
-      return NextResponse.json({ ok: true, ...session });
+      try {
+        const session = await signInUser(data.email, data.password);
+        return NextResponse.json({ ok: true, ...session });
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : "Invalid email or password." },
+          { status: 401 }
+        );
+      }
     }
 
     if (data.action === "signup") {
@@ -91,13 +116,9 @@ export async function POST(req: Request) {
         password: data.password,
         name: data.name,
         workspaceName: data.workspaceName,
+        affiliation: data.affiliation,
       });
-      return NextResponse.json({ ok: true, ...result });
-    }
-
-    if (data.action === "demo") {
-      const session = await signInDemoUser();
-      return NextResponse.json({ ok: true, ...session });
+      return NextResponse.json({ ok: true, ...result }, { status: 201 });
     }
 
     if (data.action === "signout") {
@@ -112,19 +133,67 @@ export async function POST(req: Request) {
       }
       const db = await getDb();
       const ts = nowIso();
+
+      let nextHandle = session.user.handle;
+      if (data.handle) {
+        const cleaned = slugify(data.handle);
+        if (cleaned.length < 2) {
+          return NextResponse.json(
+            { error: "Handle must contain at least 2 letters or numbers." },
+            { status: 400 }
+          );
+        }
+        const conflict = await db.queryOne<{ id: string }>(
+          "SELECT id FROM users WHERE handle = ? AND id != ?",
+          cleaned,
+          session.user.id
+        );
+        if (conflict) {
+          return NextResponse.json(
+            { error: `The handle @${cleaned} is already taken.` },
+            { status: 409 }
+          );
+        }
+        nextHandle = cleaned;
+      } else if (!nextHandle) {
+        nextHandle = await generateUniqueHandle(db, data.name, session.user.id);
+      }
+
       await db.batch([
         {
-          sql: `UPDATE users SET name = ?, intended_use = ?, onboarding_completed = 1, updated_at = ? WHERE id = ?`,
+          sql: `UPDATE users
+                SET name = ?, handle = ?, affiliation = ?, bio = ?, research_interests = ?,
+                    intended_use = ?, is_public = ?, onboarding_completed = 1, updated_at = ?
+                WHERE id = ?`,
           params: [
             data.name.trim(),
+            nextHandle,
+            data.affiliation?.trim() ?? session.user.affiliation,
+            data.bio?.trim() ?? session.user.bio,
+            data.researchInterests?.trim() ?? session.user.research_interests,
             data.intendedUse?.trim() ?? null,
+            data.isPublic === undefined ? (session.user.is_public ? 1 : 0) : data.isPublic ? 1 : 0,
             ts,
             session.user.id,
           ],
         },
         {
-          sql: `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`,
-          params: [data.workspaceName.trim(), ts, session.workspace.id],
+          sql: `UPDATE workspaces
+                SET name = ?, description = ?, is_public = ?, updated_at = ?
+                WHERE id = ?`,
+          params: [
+            data.workspaceName.trim(),
+            data.workspaceDescription?.trim() ?? session.workspace.description,
+            data.workspaceIsPublic === undefined
+              ? session.workspace.is_public
+                ? 1
+                : 0
+              : data.workspaceIsPublic
+              ? 1
+              : 0,
+            ts,
+            session.workspace.id,
+          ],
         },
       ]);
 
@@ -141,7 +210,6 @@ export async function POST(req: Request) {
     }
 
     if (data.action === "request_reset") {
-      await ensureSeeded();
       const db = await getDb();
       const user = await db.queryOne<{ id: string }>(
         "SELECT id FROM users WHERE email = ?",
@@ -152,11 +220,11 @@ export async function POST(req: Request) {
         return NextResponse.json({
           ok: true,
           message:
-            "If an account exists for that email, a reset token has been generated.",
+            "If an account exists for that email, a password reset code has been generated.",
         });
       }
 
-      const token = `CCR-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const token = `CCR-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
       const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
       await db.execute(
         `INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -169,13 +237,13 @@ export async function POST(req: Request) {
 
       return NextResponse.json({
         ok: true,
-        message: "Password reset code generated (prototype local delivery).",
-        devResetToken: token,
+        message:
+          "If an account exists for that email, a password reset code has been generated.",
+        ...(process.env.NODE_ENV !== "production" ? { devResetToken: token } : {}),
       });
     }
 
     if (data.action === "confirm_reset") {
-      await ensureSeeded();
       const db = await getDb();
       const row = await db.queryOne(
         `SELECT * FROM password_resets WHERE token = ? AND used_at IS NULL`,
@@ -189,7 +257,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const hash = bcrypt.hashSync(data.newPassword, 8);
+      const hash = bcrypt.hashSync(data.newPassword, 10);
       const ts = nowIso();
       await db.batch([
         {
@@ -215,21 +283,72 @@ export async function POST(req: Request) {
       }
       const db = await getDb();
       const ts = nowIso();
+
+      let nextHandle = session.user.handle;
+      if (data.handle !== undefined) {
+        const cleaned = slugify(data.handle);
+        if (cleaned.length < 2) {
+          return NextResponse.json(
+            { error: "Handle must contain at least 2 letters or numbers." },
+            { status: 400 }
+          );
+        }
+        const conflict = await db.queryOne<{ id: string }>(
+          "SELECT id FROM users WHERE handle = ? AND id != ?",
+          cleaned,
+          session.user.id
+        );
+        if (conflict) {
+          return NextResponse.json(
+            { error: `The handle @${cleaned} is already taken.` },
+            { status: 409 }
+          );
+        }
+        nextHandle = cleaned;
+      }
+
       await db.execute(
-        `UPDATE users SET name = ?, intended_use = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE users
+         SET name = ?, handle = ?, affiliation = ?, bio = ?, research_interests = ?,
+             intended_use = ?, is_public = ?, updated_at = ?
+         WHERE id = ?`,
         data.name.trim(),
-        data.intendedUse?.trim() ?? null,
+        nextHandle,
+        data.affiliation !== undefined ? data.affiliation.trim() : session.user.affiliation,
+        data.bio !== undefined ? data.bio.trim() : session.user.bio,
+        data.researchInterests !== undefined
+          ? data.researchInterests.trim()
+          : session.user.research_interests,
+        data.intendedUse !== undefined ? data.intendedUse.trim() || null : session.user.intended_use,
+        data.isPublic === undefined ? (session.user.is_public ? 1 : 0) : data.isPublic ? 1 : 0,
         ts,
         session.user.id
       );
-      if (data.workspaceName) {
+
+      if (
+        (session.role === "owner" || session.role === "admin") &&
+        (data.workspaceName !== undefined ||
+          data.workspaceDescription !== undefined ||
+          data.workspaceIsPublic !== undefined)
+      ) {
         await db.execute(
-          `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`,
-          data.workspaceName.trim(),
+          `UPDATE workspaces SET name = ?, description = ?, is_public = ?, updated_at = ? WHERE id = ?`,
+          data.workspaceName?.trim() || session.workspace.name,
+          data.workspaceDescription !== undefined
+            ? data.workspaceDescription.trim()
+            : session.workspace.description,
+          data.workspaceIsPublic === undefined
+            ? session.workspace.is_public
+              ? 1
+              : 0
+            : data.workspaceIsPublic
+            ? 1
+            : 0,
           ts,
           session.workspace.id
         );
       }
+
       await logAudit({
         workspaceId: session.workspace.id,
         userId: session.user.id,
@@ -237,6 +356,7 @@ export async function POST(req: Request) {
         entityType: "user",
         entityId: session.user.id,
       });
+
       const updated = await getAuthSession();
       return NextResponse.json({ ok: true, ...updated });
     }

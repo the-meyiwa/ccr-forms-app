@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { getCloudflareEnv, type D1DatabaseLike } from "@/lib/cloudflare-env";
-import { INITIAL_SCHEMA_STATEMENTS } from "./schema-sql";
+import { INITIAL_SCHEMA_STATEMENTS, SCHEMA_UPGRADE_STATEMENTS } from "./schema-sql";
 
 export type SqlParam = string | number | null;
 
@@ -85,6 +85,13 @@ async function getLocalSqliteAdapter(): Promise<DbClient> {
     for (const stmt of INITIAL_SCHEMA_STATEMENTS) {
       db.exec(stmt);
     }
+    for (const upgrade of SCHEMA_UPGRADE_STATEMENTS) {
+      try {
+        db.exec(upgrade);
+      } catch {
+        // Column or index already exists on upgraded databases
+      }
+    }
     globalThis.__ccrLocalSqliteDb = db;
   }
 
@@ -123,6 +130,13 @@ export async function getDb(): Promise<DbClient> {
     if (!globalThis.__ccrD1Migrated) {
       // Idempotent auto-bootstrap in case D1 migrations haven't been run yet
       await adapter.batch(INITIAL_SCHEMA_STATEMENTS.map((sql) => ({ sql })));
+      for (const upgrade of SCHEMA_UPGRADE_STATEMENTS) {
+        try {
+          await adapter.execute(upgrade);
+        } catch {
+          // Column or index already exists
+        }
+      }
       globalThis.__ccrD1Migrated = true;
     }
     return adapter;

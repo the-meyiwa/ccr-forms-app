@@ -93,7 +93,7 @@ export default function ResetPasswordPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="researcher@ccrforms.dev"
+                placeholder="name@institution.edu"
               />
             </div>
             <Button type="submit" className="w-full" loading={loading}>
@@ -124,10 +124,10 @@ export default function ResetPasswordPage() {
                 id="reset-pass"
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 6 characters"
+                placeholder="At least 8 characters"
               />
             </div>
             <Button type="submit" className="w-full" loading={loading}>
