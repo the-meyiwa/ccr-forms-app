@@ -22,21 +22,21 @@
   --accent-amber: #f59e0b;
   --accent-blue: #3b82f6;
 
-  /* Performance-tuned Motion System Tokens (Phase 3) */
-  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --motion-micro: 100ms;
-  --motion-button: 110ms;
-  --motion-dropdown-open: 120ms;
-  --motion-dropdown-close: 100ms;
-  --motion-popover: 125ms;
-  --motion-dialog-open: 165ms;
-  --motion-dialog-close: 130ms;
-  --motion-sidebar: 180ms;
-  --motion-drawer-open: 200ms;
-  --motion-drawer-close: 165ms;
-  --motion-theme: 195ms;
-  --motion-page: 140ms;
+  /* High-refresh (120Hz+) GPU-composited Motion System Tokens */
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-micro: 120ms;
+  --motion-button: 140ms;
+  --motion-dropdown-open: 160ms;
+  --motion-dropdown-close: 120ms;
+  --motion-popover: 180ms;
+  --motion-dialog-open: 210ms;
+  --motion-dialog-close: 160ms;
+  --motion-sidebar: 200ms;
+  --motion-drawer-open: 240ms;
+  --motion-drawer-close: 190ms;
+  --motion-theme: 220ms;
+  --motion-page: 180ms;
 }
 
 .dark {
@@ -99,35 +99,74 @@ html.theme-transition [data-surface] {
   transition-timing-function: var(--motion-ease-out);
 }
 
-/* GPU-composited dropdown menu (pre-mounted, zero layout thrash) */
+/* GPU-composited dropdown menu (pre-mounted, zero layout thrash, 120Hz-smooth) */
 .ccr-menu-panel {
   transform-origin: top center;
+  backface-visibility: hidden;
   will-change: opacity, transform;
   transition-property: opacity, transform;
 }
 .ccr-menu-panel[data-state="open"] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0) scale(1);
   pointer-events: auto;
   transition-duration: var(--motion-dropdown-open);
   transition-timing-function: var(--motion-ease-out);
 }
 .ccr-menu-panel[data-state="closed"] {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translate3d(0, -4px, 0) scale(0.985);
   pointer-events: none;
   transition-duration: var(--motion-dropdown-close);
-  transition-timing-function: var(--motion-ease-in);
+  transition-timing-function: var(--motion-ease-in-out);
+}
+
+/* GPU-composited modal backdrop & panel (120Hz-smooth enter + guaranteed full exit) */
+.ccr-dialog-backdrop {
+  backface-visibility: hidden;
+  will-change: opacity;
+  transition-property: opacity;
+}
+.ccr-dialog-backdrop[data-state="open"] {
+  opacity: 1;
+  pointer-events: auto;
+  transition-duration: var(--motion-dialog-open);
+  transition-timing-function: var(--motion-ease-out);
+}
+.ccr-dialog-backdrop[data-state="closed"] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--motion-dialog-close);
+  transition-timing-function: var(--motion-ease-in-out);
+}
+
+.ccr-dialog-panel {
+  transform-origin: center center;
+  backface-visibility: hidden;
+  will-change: opacity, transform;
+  transition-property: opacity, transform;
+}
+.ccr-dialog-panel[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition-duration: var(--motion-dialog-open);
+  transition-timing-function: var(--motion-ease-out);
+}
+.ccr-dialog-panel[data-state="closed"] {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.985);
+  transition-duration: var(--motion-dialog-close);
+  transition-timing-function: var(--motion-ease-in-out);
 }
 
 @keyframes ccr-toast-enter {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translate3d(0, 6px, 0) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -141,6 +180,8 @@ html.theme-transition [data-surface] {
 }
 
 .ccr-toast-enter {
+  backface-visibility: hidden;
+  will-change: opacity, transform;
   animation: ccr-toast-enter var(--motion-popover) var(--motion-ease-out) both;
 }
 
@@ -149,6 +190,8 @@ html.theme-transition [data-surface] {
 }
 
 .ccr-drawer-panel {
+  backface-visibility: hidden;
+  contain: layout style paint;
   will-change: transform;
   transition-property: transform;
 }
@@ -160,15 +203,17 @@ html.theme-transition [data-surface] {
 .ccr-drawer-panel[data-state="closed"] {
   transform: translate3d(-100%, 0, 0);
   transition-duration: var(--motion-drawer-close);
-  transition-timing-function: var(--motion-ease-in);
+  transition-timing-function: var(--motion-ease-in-out);
 }
 
 .ccr-drawer-backdrop {
+  backface-visibility: hidden;
   will-change: opacity;
   transition-property: opacity;
 }
 .ccr-drawer-backdrop[data-state="open"] {
   opacity: 1;
+  pointer-events: auto;
   transition-duration: var(--motion-drawer-open);
   transition-timing-function: var(--motion-ease-out);
 }
@@ -176,7 +221,7 @@ html.theme-transition [data-surface] {
   opacity: 0;
   pointer-events: none;
   transition-duration: var(--motion-drawer-close);
-  transition-timing-function: var(--motion-ease-in);
+  transition-timing-function: var(--motion-ease-in-out);
 }
 
 /* Safe-area utilities for notched mobile devices and installed PWAs */

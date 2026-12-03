@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const DIALOG_EXIT_MS = 135;
+// Generous safety fallback above the 160ms CSS close transition; primary unmount happens cleanly via onTransitionEnd
+const DIALOG_EXIT_FALLBACK_MS = 260;
 
 export function Dialog({
   open,
@@ -27,16 +28,24 @@ export function Dialog({
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(open);
-  const [visible, setVisible] = useState(open);
+  const [visible, setVisible] = useState(false);
 
+  // Double-rAF guarantees 120Hz displays commit the initial "closed" frame before starting GPU enter transition,
+  // and onTransitionEnd + fallback guarantees the exit transition always finishes cleanly before unmount.
   useEffect(() => {
     if (open) {
       setMounted(true);
-      const raf = requestAnimationFrame(() => setVisible(true));
-      return () => cancelAnimationFrame(raf);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      };
     } else {
       setVisible(false);
-      const timer = setTimeout(() => setMounted(false), DIALOG_EXIT_MS);
+      const timer = setTimeout(() => setMounted(false), DIALOG_EXIT_FALLBACK_MS);
       return () => clearTimeout(timer);
     }
   }, [open]);
@@ -51,7 +60,7 @@ export function Dialog({
     };
   }, [mounted]);
 
-  // Escape-to-close + immediate focus inside dialog on next frame (zero 30ms artificial delay)
+  // Escape-to-close + focus inside dialog cleanly after mount frame
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -60,31 +69,33 @@ export function Dialog({
     window.addEventListener("keydown", onKeyDown);
 
     const prevFocused = document.activeElement as HTMLElement | null;
-    const raf = requestAnimationFrame(() => {
-      const focusable = panelRef.current?.querySelector<HTMLElement>(
-        'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      if (focusable) focusable.focus({ preventScroll: true });
-      else panelRef.current?.focus({ preventScroll: true });
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const focusable = panelRef.current?.querySelector<HTMLElement>(
+          'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable) focusable.focus({ preventScroll: true });
+        else panelRef.current?.focus({ preventScroll: true });
+      });
     });
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
       prevFocused?.focus?.();
     };
   }, [open, onClose]);
 
   if (!mounted || typeof document === "undefined") return null;
 
+  const state = visible ? "open" : "closed";
+
   return createPortal(
     <div
-      className={cn(
-        "fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-2 sm:p-4 transition-opacity will-change-[opacity]",
-        visible
-          ? "opacity-100 duration-[165ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
-          : "opacity-0 duration-[130ms] ease-in pointer-events-none"
-      )}
+      data-state={state}
+      className="ccr-dialog-backdrop fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-2 sm:p-4"
       style={{ backgroundColor: "rgba(0, 0, 0, 0.46)" }}
       role="dialog"
       aria-modal="true"
@@ -92,16 +103,19 @@ export function Dialog({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && !open) {
+          setMounted(false);
+        }
+      }}
     >
       <div
         ref={panelRef}
         tabIndex={-1}
         data-surface="dialog"
+        data-state={state}
         className={cn(
-          "flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none transition-[opacity,transform] will-change-[opacity,transform]",
-          visible
-            ? "opacity-100 translate-y-0 duration-[165ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
-            : "opacity-0 translate-y-1.5 duration-[130ms] ease-in",
+          "ccr-dialog-panel flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-lg border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none",
           maxWidth
         )}
       >
@@ -122,7 +136,7 @@ export function Dialog({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[100ms] cursor-pointer shrink-0"
+            className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer shrink-0"
             aria-label="Close dialog"
           >
             <X className="h-4 w-4" />

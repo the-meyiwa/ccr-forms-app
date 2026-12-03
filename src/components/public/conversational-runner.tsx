@@ -650,25 +650,42 @@ export function ConversationalRunner({
             <textarea
               ref={inputRef}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setDraft(nextVal);
+                const el = e.currentTarget;
+                if (!nextVal) {
+                  el.style.height = "44px";
+                  return;
+                }
+                el.style.height = "44px";
+                el.style.height = `${Math.min(144, Math.max(44, el.scrollHeight))}px`;
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   handleSend();
+                  if (inputRef.current) inputRef.current.style.height = "44px";
                 }
               }}
-              rows={2}
+              rows={1}
               disabled={loading}
               placeholder="Write your response..."
-              className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[15px] sm:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none transition-colors duration-[120ms]"
+              className={cn(
+                "flex-1 min-h-[44px] max-h-[144px] h-[44px] resize-none rounded-lg border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3.5 py-[11px] text-[15px] sm:text-[14px] leading-[20px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none transition-colors duration-[140ms]",
+                draft ? "overflow-y-auto" : "overflow-hidden"
+              )}
             />
             <Button
               variant="ai"
-              size="md"
-              onClick={handleSend}
+              size="lg"
+              onClick={() => {
+                handleSend();
+                if (inputRef.current) inputRef.current.style.height = "44px";
+              }}
               disabled={loading || !draft.trim() || !isOnline}
               aria-label="Send message"
-              className="h-10 w-10 sm:w-auto sm:px-3.5 shrink-0"
+              className="h-[44px] w-[44px] sm:w-auto sm:px-4 rounded-lg shrink-0"
             >
               <Send className="h-4 w-4" />
             </Button>

@@ -3,6 +3,7 @@ import "./globals.css";
 import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://ccrforms.com"),
   title: "CCR Forms — Conversational. Contextual. Research.",
   description:
     "Beyond collecting answers. Understanding responses. AI-powered data collection and research intelligence platform.",
@@ -13,12 +14,18 @@ export const metadata: Metadata = {
     statusBarStyle: "default",
     title: "CCR Forms",
   },
+  openGraph: {
+    title: "CCR Forms — Conversational. Contextual. Research.",
+    description:
+      "Beyond collecting answers. Understanding responses. AI-powered data collection and research intelligence platform.",
+    images: [{ url: "/brand/ccr-og-dark.png?v2", width: 1200, height: 630, alt: "CCR Forms" }],
+  },
   icons: {
     icon: [
-      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { url: "/icons/icon-192.png?v2", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png?v2", sizes: "512x512", type: "image/png" },
     ],
-    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    apple: [{ url: "/icons/apple-touch-icon.png?v2", sizes: "180x180", type: "image/png" }],
   },
 };
 

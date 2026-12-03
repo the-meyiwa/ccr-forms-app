@@ -59,16 +59,15 @@ export default function SignUpPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
-        <div className="mb-5">
-          <Link href="/">
+        <div className="mb-5 flex flex-col items-center text-center">
+          <Link href="/" className="inline-flex items-center justify-center mb-4">
             <BrandLogo size="md" />
           </Link>
+          <h1 className="text-[20px] font-semibold tracking-tight">Create your account</h1>
+          <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+            Set up your researcher account and initial workspace. You can create and switch between multiple workspaces anytime.
+          </p>
         </div>
-
-        <h1 className="text-[20px] font-semibold tracking-tight">Create your account</h1>
-        <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
-          Set up your researcher account and initial workspace. You can create and switch between multiple workspaces anytime.
-        </p>
 
         <div className="mt-5">
           <GoogleAuthButton mode="signup" />

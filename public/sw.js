@@ -6,13 +6,15 @@
  * - Wait for explicit SKIP_WAITING message before activating a new version so active work is never disrupted.
  */
 
-const CACHE_NAME = "ccr-forms-shell-v1";
+const CACHE_NAME = "ccr-forms-shell-v2";
 const PRECACHE_URLS = [
   "/manifest.webmanifest",
-  "/brand/ccr-logo-light.png",
-  "/brand/ccr-logo-dark.png",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
+  "/brand/ccr-logo-light.png?v2",
+  "/brand/ccr-logo-dark.png?v2",
+  "/brand/ccr-logo-white-on-black.png?v2",
+  "/brand/ccr-badge-dark.png?v2",
+  "/icons/icon-192.png?v2",
+  "/icons/icon-512.png?v2",
 ];
 
 self.addEventListener("install", (event) => {

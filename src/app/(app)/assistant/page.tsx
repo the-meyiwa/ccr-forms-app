@@ -36,6 +36,7 @@ const STARTER_PROMPTS = [
 /**
  * Isolated composer input so typing keystrokes never re-renders the assistant transcript,
  * history list, draft editors, or Context Inspector.
+ * Prompt box and Send button share identical 44px base height and rounded-lg (8px) corner radius.
  */
 const AssistantComposer = React.memo(function AssistantComposer({
   sending,
@@ -45,6 +46,23 @@ const AssistantComposer = React.memo(function AssistantComposer({
   onSend: (text: string) => Promise<boolean>;
 }) {
   const [input, setInput] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (!input) {
+      el.style.height = "44px";
+      return;
+    }
+    el.style.height = "44px";
+    const nextH = Math.min(144, Math.max(44, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+  }, [input]);
+
+  useEffect(() => {
+    syncHeight();
+  }, [syncHeight]);
 
   async function submit() {
     const trimmed = input.trim();
@@ -60,6 +78,7 @@ const AssistantComposer = React.memo(function AssistantComposer({
     <div className="border-t border-[var(--border-primary)] p-3 pb-safe sm:pb-3 shrink-0">
       <div className="mx-auto flex max-w-2xl items-end gap-2">
         <textarea
+          ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -68,19 +87,22 @@ const AssistantComposer = React.memo(function AssistantComposer({
               submit();
             }
           }}
-          rows={2}
+          rows={1}
           disabled={sending}
-          placeholder="Ask the Research Assistant to design a survey, critique questions, or analyze responses..."
-          className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[15px] sm:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none"
+          placeholder="Ask Research Assistant..."
+          className={cn(
+            "flex-1 min-h-[44px] max-h-[144px] h-[44px] resize-none rounded-lg border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3.5 py-[11px] text-[15px] sm:text-[13.5px] leading-[20px] placeholder:text-[var(--text-muted)] transition-colors duration-[140ms] focus:border-[#14B8A6] focus:outline-none",
+            input ? "overflow-y-auto" : "overflow-hidden"
+          )}
         />
         <Button
           variant="ai"
-          size="md"
+          size="lg"
           onClick={submit}
           loading={sending}
           disabled={!input.trim()}
           aria-label="Send message"
-          className="h-10 w-10 sm:w-auto sm:px-3.5 shrink-0"
+          className="h-[44px] w-[44px] sm:w-auto sm:px-4 rounded-lg shrink-0"
         >
           <Send className="h-4 w-4" />
         </Button>

@@ -73,15 +73,17 @@ export default function ResetPasswordPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] px-4 py-12">
       <div className="w-full max-w-md rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-6">
-        <div className="mb-4">
-          <BrandLogo size="md" />
+        <div className="mb-5 flex flex-col items-center text-center">
+          <Link href="/" className="inline-flex items-center justify-center mb-4">
+            <BrandLogo size="md" />
+          </Link>
+          <h1 className="text-[20px] font-semibold tracking-tight">Reset password</h1>
+          <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+            {step === "request"
+              ? "Enter your account email to generate a reset verification code."
+              : "Enter your verification code and choose a new password."}
+          </p>
         </div>
-        <h1 className="text-[20px] font-semibold tracking-tight">Reset password</h1>
-        <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
-          {step === "request"
-            ? "Enter your account email to generate a reset verification code."
-            : "Enter your verification code and choose a new password."}
-        </p>
 
         {step === "request" ? (
           <form onSubmit={handleRequest} className="mt-5 space-y-4">

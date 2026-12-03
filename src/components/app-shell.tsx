@@ -444,15 +444,21 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
     recordInteractionPaint("theme-toggle", t0);
   }, [toggleTheme]);
 
-  // Smooth mobile drawer mount/exit lifecycle (200ms open / 165ms close)
+  // 120Hz-smooth mobile drawer mount/exit lifecycle (double-rAF enter + transitionend & fallback exit)
   useEffect(() => {
     if (mobileOpen) {
       setMobileMounted(true);
-      const raf = requestAnimationFrame(() => setMobileVisible(true));
-      return () => cancelAnimationFrame(raf);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setMobileVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      };
     } else {
       setMobileVisible(false);
-      const timer = setTimeout(() => setMobileMounted(false), 175);
+      const timer = setTimeout(() => setMobileMounted(false), 280);
       return () => clearTimeout(timer);
     }
   }, [mobileOpen]);
@@ -560,14 +566,20 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
   const sidebarContent = (isMobile = false) => (
     <div className="flex h-full flex-col bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
       {/* Brand + Collapse */}
-      <div className="flex h-13 items-center justify-between border-b border-[var(--border-primary)] px-3">
+      <div
+        className={cn(
+          "flex h-13 items-center border-b border-[var(--border-primary)]",
+          collapsed && !isMobile ? "justify-center px-2" : "justify-between px-3.5"
+        )}
+      >
         <Link
           href="/dashboard"
-          className="flex items-center gap-2 min-w-0"
+          className="inline-flex items-center justify-center leading-none min-w-0"
           onClick={() => isMobile && setMobileOpen(false)}
+          aria-label="CCR Forms Dashboard"
         >
           {collapsed && !isMobile ? (
-            <BrandLogo size="xs" className="shrink-0" />
+            <BrandLogo variant="badge" size="md" />
           ) : (
             <BrandLogo size="sm" />
           )}
@@ -576,26 +588,37 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
             aria-label="Close navigation"
           >
             <X className="h-4 w-4" />
           </button>
-        ) : (
+        ) : !collapsed ? (
           <button
             type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setCollapsed(true)}
+            className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
+            aria-label="Collapse sidebar"
           >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
+            <PanelLeftClose className="h-4 w-4" />
           </button>
-        )}
+        ) : null}
       </div>
+
+      {/* Expand control centered cleanly when collapsed */}
+      {collapsed && !isMobile && (
+        <div className="flex justify-center border-b border-[var(--border-primary)] py-1.5">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Multi-Workspace Switcher (Pre-mounted GPU-composited dropdown for sub-16ms open) */}
       {(!collapsed || isMobile) && (
@@ -857,7 +880,7 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
         {sidebarContent(false)}
       </aside>
 
-      {/* Mobile Navigation Drawer — crisp 200ms open / 165ms close GPU transform */}
+      {/* Mobile Navigation Drawer — 120Hz-smooth GPU transform with guaranteed completion */}
       {mobileMounted && (
         <div
           className="no-print fixed inset-0 z-50 md:hidden"
@@ -872,6 +895,11 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
           />
           <aside
             data-state={mobileVisible ? "open" : "closed"}
+            onTransitionEnd={(e) => {
+              if (e.target === e.currentTarget && !mobileOpen) {
+                setMobileMounted(false);
+              }
+            }}
             className="ccr-drawer-panel fixed inset-y-0 left-0 w-[min(82vw,280px)] border-r border-[var(--border-primary)] bg-[var(--bg-sidebar)] shadow-xl pb-safe"
           >
             {sidebarContent(true)}
@@ -886,24 +914,28 @@ export function AppShell({ user, workspace, workspaces, children }: AppShellProp
           collapsed ? "md:pl-[60px]" : "md:pl-[232px]"
         )}
       >
-        {/* Mobile Header */}
-        <header className="no-print sticky top-0 z-20 flex h-12 items-center justify-between border-b border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 pt-safe md:hidden">
+        {/* Mobile Header — 3-column grid keeps the CCR logo mathematically centered */}
+        <header className="no-print sticky top-0 z-20 grid h-12 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 pt-safe md:hidden">
           <button
             type="button"
             onClick={openMobileDrawer}
-            className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[100ms] cursor-pointer"
+            className="justify-self-start flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
             aria-label="Open menu"
           >
             <Menu className="h-4 w-4" />
           </button>
-          <Link href="/dashboard" aria-label="CCR Forms Dashboard">
+          <Link
+            href="/dashboard"
+            aria-label="CCR Forms Dashboard"
+            className="justify-self-center inline-flex items-center justify-center leading-none"
+          >
             <BrandLogo size="sm" />
           </Link>
-          <div className="flex items-center gap-1">
+          <div className="justify-self-end flex items-center gap-1">
             <button
               type="button"
               onClick={handleToggleTheme}
-              className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[100ms] cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
               aria-label="Toggle theme"
             >
               {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}

@@ -39,11 +39,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     };
 
     const sizes: Record<NonNullable<ButtonProps["size"]>, string> = {
-      xs: "h-7 min-h-[28px] px-2.5 text-[12px] gap-1.5 rounded",
-      sm: "h-8 min-h-[34px] px-3 text-[13px] gap-1.5 rounded-md",
-      md: "h-9 min-h-[38px] px-3.5 text-[13px] gap-2 rounded-md",
-      lg: "h-10 min-h-[42px] px-4 text-[14px] gap-2 rounded-md",
-      icon: "h-8 w-8 min-h-[34px] min-w-[34px] p-0 rounded-md",
+      xs: "h-7 px-2.5 text-[12px] gap-1.5 rounded-md",
+      sm: "h-8 px-3 text-[13px] gap-1.5 rounded-md",
+      md: "h-9 px-3.5 text-[13px] gap-2 rounded-md",
+      lg: "h-10 px-4 text-[14px] gap-2 rounded-md",
+      icon: "h-9 w-9 p-0 rounded-md",
     };
 
     return (
@@ -52,7 +52,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || loading}
         className={cn(
-          "inline-flex items-center justify-center whitespace-nowrap font-medium transition-[background-color,color,border-color,opacity] duration-[110ms] ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#14B8A6] disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none",
+          "inline-flex items-center justify-center whitespace-nowrap font-medium transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#14B8A6] disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none",
           variants[variant],
           sizes[size],
           className

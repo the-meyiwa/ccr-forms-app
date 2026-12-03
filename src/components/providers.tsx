@@ -85,7 +85,7 @@ function ThemeProvider({ children }: { children: React.ReactNode }) {
         }
         themeTransitionTimer.current = setTimeout(() => {
           root.classList.remove("theme-transition");
-        }, 220);
+        }, 320);
       }
 
       root.classList.toggle("dark", resolved === "dark");

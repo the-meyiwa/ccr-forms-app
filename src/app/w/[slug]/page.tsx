@@ -55,7 +55,7 @@ export default function PublicWorkspacePage() {
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
       <header className="border-b border-[var(--border-primary)]">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
-          <Link href="/discover" className="flex items-center gap-2">
+          <Link href="/discover" className="inline-flex items-center leading-none">
             <BrandLogo size="sm" />
           </Link>
           <Link href="/discover">

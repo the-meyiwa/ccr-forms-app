@@ -98,7 +98,7 @@ export default function DiscoverDirectoryPage() {
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       <header className="border-b border-[var(--border-primary)]">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <Link href={authenticated ? "/dashboard" : "/"} className="flex items-center gap-2">
+          <Link href={authenticated ? "/dashboard" : "/"} className="inline-flex items-center leading-none">
             <BrandLogo size="md" />
           </Link>
           <div className="flex items-center gap-2">
@@ -154,7 +154,7 @@ export default function DiscoverDirectoryPage() {
               className="pl-9"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 p-1">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-primary)] bg-[var(--bg-secondary)]/50 p-0.5 min-h-[36px]">
             {(
               [
                 ["all", "All"],
@@ -168,7 +168,7 @@ export default function DiscoverDirectoryPage() {
                 type="button"
                 onClick={() => setTab(id)}
                 className={cn(
-                  "rounded px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer",
+                  "h-7 rounded-[5px] px-2.5 text-[12px] font-medium transition-colors duration-[140ms] cursor-pointer",
                   tab === id
                     ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

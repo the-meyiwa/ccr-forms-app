@@ -59,7 +59,7 @@ export function LandingAuthPortal() {
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       <header className="border-b border-[var(--border-primary)]">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <Link href="/" className="flex items-center gap-2">
+          <Link href="/" className="inline-flex items-center leading-none">
             <BrandLogo size="md" />
           </Link>
           <div className="flex items-center gap-2">

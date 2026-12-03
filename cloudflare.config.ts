@@ -65,11 +65,11 @@ export default defineConfig({
       AI_TIMEOUT_MS: bindings.text("45000"),
       AI_MAX_RETRIES: bindings.text("2"),
 
-      NEXT_PUBLIC_APP_VERSION: bindings.text("1.3.1"),
-      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261203-v131"),
-      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-03T09:33:00Z"),
+      NEXT_PUBLIC_APP_VERSION: bindings.text("1.3.2"),
+      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261203-v132"),
+      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-03T17:50:00Z"),
       APP_RELEASE_NOTES: bindings.text(
-        "Added Sign in with Google (OAuth 2.0 + OpenID Connect with PKCE S256 & CSRF state verification)|Automatic account linking for existing verified emails and one-click workspace setup for new Google users"
+        "Updated CCR wordmark logo across all variants (light, dark, white-on-black, square badge, and PWA icons) with centered mobile & auth placement|Smoothed 120Hz GPU-composited animations with double-rAF enter and guaranteed exit completion|Matched prompt box and send button heights (44px) and corner radii (8px) across Research Assistant and Conversational Interviews"
       ),
 
       NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),
