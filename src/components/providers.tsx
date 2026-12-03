@@ -1,9 +1,23 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  useMemo,
+} from "react";
+import { usePathname } from "next/navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { X, CheckCircle2, AlertCircle, Info, AlertTriangle } from "lucide-react";
 import { AppUpdateManager } from "@/components/app-update-manager";
+import {
+  initClientPerfMonitoring,
+  recordInteractionPaint,
+  recordRouteTransition,
+} from "@/lib/perf";
 
 type ThemePreference = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";
@@ -45,22 +59,9 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
-export function Providers({ children }: { children: React.ReactNode }) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            staleTime: 15_000,
-            refetchOnWindowFocus: false,
-          },
-        },
-      })
-  );
-
+function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreference] = useState<ThemePreference>("system");
   const [theme, setResolvedTheme] = useState<ResolvedTheme>("light");
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const themeTransitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const applyTheme = useCallback((pref: ThemePreference, animate = false) => {
@@ -84,7 +85,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         }
         themeTransitionTimer.current = setTimeout(() => {
           root.classList.remove("theme-transition");
-        }, 320);
+        }, 220);
       }
 
       root.classList.toggle("dark", resolved === "dark");
@@ -122,6 +123,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   const setTheme = useCallback(
     (pref: ThemePreference) => {
+      const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
       setPreference(pref);
       try {
         localStorage.setItem("ccr-theme", pref);
@@ -129,6 +131,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
         // ignore storage errors
       }
       applyTheme(pref, true);
+      if (startedAt) {
+        recordInteractionPaint("theme-toggle", startedAt);
+      }
     },
     [applyTheme]
   );
@@ -136,6 +141,20 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const toggleTheme = useCallback(() => {
     setTheme(theme === "dark" ? "light" : "dark");
   }, [theme, setTheme]);
+
+  const value = useMemo(
+    () => ({ theme, preference, setTheme, toggleTheme }),
+    [theme, preference, setTheme, toggleTheme]
+  );
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+/**
+ * Isolated ToastProvider so toast state updates never re-render the app tree or ThemeContext consumers.
+ */
+function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const toast = useCallback((item: Omit<ToastItem, "id">) => {
     const id = Math.random().toString(36).slice(2, 10);
@@ -149,55 +168,119 @@ export function Providers({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const contextValue = useMemo(() => ({ toast }), [toast]);
+
+  return (
+    <ToastContext.Provider value={contextValue}>
+      {children}
+      <div
+        aria-live="polite"
+        className="no-print fixed bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-[100] flex sm:max-w-sm flex-col gap-2 pb-safe sm:pb-0 pointer-events-none"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            role="status"
+            className="ccr-toast-enter pointer-events-auto flex items-start gap-2.5 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[13px] shadow-sm"
+          >
+            {t.variant === "success" && (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#22C55E]" />
+            )}
+            {t.variant === "error" && (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+            )}
+            {t.variant === "warning" && (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
+            )}
+            {(!t.variant || t.variant === "default") && (
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#14B8A6]" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-[var(--text-primary)]">{t.title}</div>
+              {t.description && (
+                <div className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                  {t.description}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => dismissToast(t.id)}
+              className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[110ms] cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+function PerfMonitorBridge() {
+  const pathname = usePathname();
+  const prevPathRef = useRef<string | null>(null);
+  const navStartRef = useRef<number>(0);
+
+  useEffect(() => {
+    initClientPerfMonitoring();
+  }, []);
+
+  useEffect(() => {
+    // Capture click-to-route-change timings for internal link navigations
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.("a[href]");
+      if (anchor) {
+        navStartRef.current = performance.now();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
+  useEffect(() => {
+    if (prevPathRef.current && prevPathRef.current !== pathname) {
+      const from = prevPathRef.current;
+      const started = navStartRef.current || performance.now();
+      requestAnimationFrame(() => {
+        const dur = performance.now() - started;
+        if (dur >= 0 && dur < 15_000) {
+          recordRouteTransition(`${from} -> ${pathname}`, dur);
+        }
+      });
+    }
+    prevPathRef.current = pathname;
+  }, [pathname]);
+
+  return null;
+}
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            staleTime: 30_000,
+            gcTime: 5 * 60_000,
+            retry: 1,
+            refetchOnWindowFocus: false,
+          },
+        },
+      })
+  );
+
   return (
     <QueryClientProvider client={queryClient}>
-      <ThemeContext.Provider value={{ theme, preference, setTheme, toggleTheme }}>
-        <ToastContext.Provider value={{ toast }}>
+      <ThemeProvider>
+        <ToastProvider>
+          <PerfMonitorBridge />
           {children}
           <AppUpdateManager />
-          <div
-            aria-live="polite"
-            className="no-print fixed bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-[100] flex sm:max-w-sm flex-col gap-2 pb-safe sm:pb-0 pointer-events-none"
-          >
-            {toasts.map((t) => (
-              <div
-                key={t.id}
-                role="status"
-                className="ccr-toast-enter pointer-events-auto flex items-start gap-2.5 rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[13px] shadow-sm"
-              >
-                {t.variant === "success" && (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#22C55E]" />
-                )}
-                {t.variant === "error" && (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
-                )}
-                {t.variant === "warning" && (
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
-                )}
-                {(!t.variant || t.variant === "default") && (
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#14B8A6]" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-[var(--text-primary)]">{t.title}</div>
-                  {t.description && (
-                    <div className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                      {t.description}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => dismissToast(t.id)}
-                  className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer"
-                  aria-label="Dismiss notification"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </ToastContext.Provider>
-      </ThemeContext.Provider>
+        </ToastProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

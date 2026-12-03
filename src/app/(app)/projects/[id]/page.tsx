@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useState, useCallback } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ExternalLink,
@@ -20,12 +22,41 @@ import { Badge, Skeleton } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import type { FullProjectData } from "@/lib/db/projects";
 import { ProjectOverviewTab } from "@/components/project/project-overview-tab";
-import { FormBuilder } from "@/components/project/form-builder";
-import { ResponsesTab } from "@/components/project/responses-tab";
-import { ConversationsTab } from "@/components/project/conversations-tab";
-import { InsightsTab } from "@/components/project/insights-tab";
-import { ReportsTab } from "@/components/project/reports-tab";
-import { SettingsTab } from "@/components/project/settings-tab";
+
+function TabLoadingFallback() {
+  return (
+    <div className="space-y-3 py-2">
+      <Skeleton className="h-10 w-1/3" />
+      <Skeleton className="h-64 w-full rounded-md" />
+    </div>
+  );
+}
+
+// Code-split heavy project tabs (FormBuilder, Recharts Insights, Reports/OOXML) so initial route JS stays fast
+const FormBuilder = dynamic(
+  () => import("@/components/project/form-builder").then((m) => m.FormBuilder),
+  { loading: () => <TabLoadingFallback /> }
+);
+const ResponsesTab = dynamic(
+  () => import("@/components/project/responses-tab").then((m) => m.ResponsesTab),
+  { loading: () => <TabLoadingFallback /> }
+);
+const ConversationsTab = dynamic(
+  () => import("@/components/project/conversations-tab").then((m) => m.ConversationsTab),
+  { loading: () => <TabLoadingFallback /> }
+);
+const InsightsTab = dynamic(
+  () => import("@/components/project/insights-tab").then((m) => m.InsightsTab),
+  { loading: () => <TabLoadingFallback /> }
+);
+const ReportsTab = dynamic(
+  () => import("@/components/project/reports-tab").then((m) => m.ReportsTab),
+  { loading: () => <TabLoadingFallback /> }
+);
+const SettingsTab = dynamic(
+  () => import("@/components/project/settings-tab").then((m) => m.SettingsTab),
+  { loading: () => <TabLoadingFallback /> }
+);
 
 const TABS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -58,33 +89,32 @@ function ProjectDetailInner() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const initialTab = (searchParams.get("tab") as TabId | null) ?? "overview";
   const [activeTab, setActiveTab] = useState<TabId>(
     TABS.some((t) => t.id === initialTab) ? initialTab : "overview"
   );
-  const [data, setData] = useState<FullProjectData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+
+  const { data, isLoading, error } = useQuery<FullProjectData | null>({
+    queryKey: ["project", params.id],
+    queryFn: async () => {
+      const res = await fetch(`/api/projects/${params.id}`);
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("Failed to load project");
+      return (await res.json()) as FullProjectData;
+    },
+    staleTime: 20_000,
+  });
+
+  const loading = isLoading && data === undefined;
+  const notFound = !loading && (data === null || Boolean(error));
 
   const loadProject = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/projects/${params.id}`);
-      if (res.status === 404) {
-        setNotFound(true);
-        return;
-      }
-      if (res.ok) {
-        setData(await res.json());
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [params.id]);
-
-  useEffect(() => {
-    loadProject();
-  }, [loadProject]);
+    await queryClient.invalidateQueries({ queryKey: ["project", params.id] });
+    queryClient.invalidateQueries({ queryKey: ["projects"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  }, [queryClient, params.id]);
 
   function switchTab(tab: string) {
     const valid = TABS.find((t) => t.id === tab)?.id ?? "overview";

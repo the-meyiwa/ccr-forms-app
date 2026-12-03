@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
   Copy,
@@ -21,31 +22,39 @@ import type { Project } from "@/types/domain";
 
 export default function AllFormsPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (query) params.set("q", query);
-      if (statusFilter !== "all") params.set("status", statusFilter);
-      const res = await fetch(`/api/projects?${params.toString()}`);
+  const { data: allProjects = [], isLoading } = useQuery<Project[]>({
+    queryKey: ["projects"],
+    queryFn: async () => {
+      const res = await fetch("/api/projects");
+      if (!res.ok) throw new Error("Failed to load forms");
       const json = await res.json();
-      setProjects(json.projects ?? []);
-    } catch {
-      toast({ title: "Failed to load forms", variant: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }, [query, statusFilter, toast]);
+      return (json.projects ?? []) as Project[];
+    },
+    staleTime: 30_000,
+  });
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  const loading = isLoading && allProjects.length === 0;
+
+  // Instant 0ms local search & status filtering on cached workspace project list
+  const projects = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allProjects.filter((p) => {
+      if (statusFilter !== "all" && p.status !== statusFilter) return false;
+      if (q) {
+        return (
+          p.title.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q) ||
+          (p.folder_name?.toLowerCase().includes(q) ?? false)
+        );
+      }
+      return true;
+    });
+  }, [allProjects, query, statusFilter]);
 
   async function handleDuplicate(id: string) {
     const res = await fetch(`/api/projects/${id}`, {
@@ -55,7 +64,8 @@ export default function AllFormsPage() {
     });
     if (res.ok) {
       toast({ title: "Project duplicated", variant: "success" });
-      load();
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } else {
       toast({ title: "Could not duplicate project", variant: "error" });
     }
@@ -68,7 +78,8 @@ export default function AllFormsPage() {
     const res = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
     if (res.ok) {
       toast({ title: "Project deleted", variant: "success" });
-      load();
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } else {
       toast({ title: "Deletion failed", variant: "error" });
     }
@@ -82,6 +93,8 @@ export default function AllFormsPage() {
     });
     const data = await res.json();
     if (res.ok) {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       router.push(`/projects/${data.project.id}?tab=builder`);
     }
   }

@@ -7,9 +7,11 @@ import { runResearchAssistantTurn } from "@/lib/ai/services/research-assistant";
 import { generateResearchReport } from "@/lib/ai/services/analysis-and-reports";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { safeJsonParse } from "@/lib/utils";
+import { buildServerTimingHeader, recordServerMetric } from "@/lib/server-perf";
 import type { AssistantActionProposal, QuestionType } from "@/types/domain";
 
 export async function GET(req: Request) {
+  const startedAt = performance.now();
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -19,8 +21,9 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const conversationId = url.searchParams.get("conversationId");
 
-  const conversations = (
-    await db.queryAll(
+  const dbStart = performance.now();
+  const [convRows, msgRows, aiConfigured] = await Promise.all([
+    db.queryAll(
       `SELECT ac.*, p.title as project_title
        FROM assistant_conversations ac
        LEFT JOIN projects p ON p.id = ac.project_id
@@ -28,8 +31,22 @@ export async function GET(req: Request) {
        ORDER BY ac.updated_at DESC
        LIMIT 40`,
       session.workspace.id
-    )
-  ).map((c) => ({
+    ),
+    conversationId
+      ? db.queryAll(
+          `SELECT am.* FROM assistant_messages am
+           JOIN assistant_conversations ac ON ac.id = am.conversation_id
+           WHERE am.conversation_id = ? AND ac.workspace_id = ?
+           ORDER BY am.created_at ASC`,
+          conversationId,
+          session.workspace.id
+        )
+      : Promise.resolve([]),
+    isAiConfigured(),
+  ]);
+  const dbMs = performance.now() - dbStart;
+
+  const conversations = convRows.map((c) => ({
     id: String(c.id),
     workspace_id: String(c.workspace_id),
     project_id: c.project_id ? String(c.project_id) : null,
@@ -39,35 +56,42 @@ export async function GET(req: Request) {
     updated_at: String(c.updated_at),
   }));
 
-  let messages: Array<Record<string, unknown>> = [];
-  if (conversationId) {
-    const conv = conversations.find((c) => c.id === conversationId);
-    if (conv) {
-      messages = (
-        await db.queryAll(
-          "SELECT * FROM assistant_messages WHERE conversation_id = ? ORDER BY created_at ASC",
-          conversationId
-        )
-      ).map((m) => ({
-        id: String(m.id),
-        conversation_id: String(m.conversation_id),
-        role: String(m.role),
-        content: String(m.content),
-        proposed_action: safeJsonParse<AssistantActionProposal | null>(
-          m.proposed_action_json ? String(m.proposed_action_json) : null,
-          null
-        ),
-        action_status: String(m.action_status),
-        created_at: String(m.created_at),
-      }));
-    }
-  }
+  const messages = msgRows.map((m) => ({
+    id: String(m.id),
+    conversation_id: String(m.conversation_id),
+    role: String(m.role),
+    content: String(m.content),
+    proposed_action: safeJsonParse<AssistantActionProposal | null>(
+      m.proposed_action_json ? String(m.proposed_action_json) : null,
+      null
+    ),
+    action_status: String(m.action_status),
+    created_at: String(m.created_at),
+  }));
 
-  return NextResponse.json({
-    aiConfigured: await isAiConfigured(),
-    conversations,
-    messages,
+  const queryCount = conversationId ? 2 : 1;
+  const totalMs = performance.now() - startedAt;
+  recordServerMetric({
+    route: "/api/assistant",
+    totalMs,
+    dbMs,
+    queryCount,
+    status: 200,
+    cacheHit: false,
   });
+
+  return NextResponse.json(
+    {
+      aiConfigured,
+      conversations,
+      messages,
+    },
+    {
+      headers: {
+        "Server-Timing": buildServerTimingHeader({ totalMs, dbMs, queryCount }),
+      },
+    }
+  );
 }
 
 const postSchema = z.discriminatedUnion("action", [

@@ -10,13 +10,13 @@ export interface AppVersionMetadata {
  * Used to detect when a newer server deployment becomes available.
  */
 export const CLIENT_APP_VERSION =
-  process.env.NEXT_PUBLIC_APP_VERSION || "1.2.0";
+  process.env.NEXT_PUBLIC_APP_VERSION || "1.3.0";
 
 export const CLIENT_BUILD_ID =
-  process.env.NEXT_PUBLIC_BUILD_ID || "ccr-20261203-v12";
+  process.env.NEXT_PUBLIC_BUILD_ID || "ccr-20261203-v13";
 
 export const CLIENT_DEPLOYED_AT =
-  process.env.NEXT_PUBLIC_DEPLOYED_AT || "2026-12-03T00:05:00Z";
+  process.env.NEXT_PUBLIC_DEPLOYED_AT || "2026-12-03T08:25:00Z";
 
 /**
  * Parse deployment-supplied release notes (never invented automatically).

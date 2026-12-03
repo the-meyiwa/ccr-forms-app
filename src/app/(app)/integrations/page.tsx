@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Cpu, Database, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Cpu, Database, CheckCircle2, AlertTriangle, RefreshCw, Gauge } from "lucide-react";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
+import { getClientPerfSnapshot, type ClientPerfSnapshot } from "@/lib/perf";
 
 interface IntegrationsData {
   ai: {
@@ -75,6 +77,18 @@ interface IntegrationsData {
     status?: string;
     timestamp: string;
   }>;
+  serverPerf?: {
+    sampleCount: number;
+    avgTotalMs: number;
+    p95TotalMs: number;
+    avgDbMs: number;
+    errorCount: number;
+    cacheHitRate: number;
+    byRoute: Record<
+      string,
+      { count: number; avgMs: number; maxMs: number; avgQueries: number }
+    >;
+  };
 }
 
 interface ConnectivityResult {
@@ -89,17 +103,26 @@ interface ConnectivityResult {
 }
 
 export default function IntegrationsPage() {
-  const [data, setData] = useState<IntegrationsData | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<ConnectivityResult[] | null>(null);
+  const [clientPerf, setClientPerf] = useState<ClientPerfSnapshot | null>(null);
 
-  async function load() {
-    const r = await fetch("/api/workspace?view=integrations");
-    if (r.ok) setData(await r.json());
-  }
+  const { data, refetch } = useQuery<IntegrationsData>({
+    queryKey: ["workspace", "integrations"],
+    queryFn: async () => {
+      const r = await fetch("/api/workspace?view=integrations");
+      if (!r.ok) throw new Error("Failed to load integrations");
+      return (await r.json()) as IntegrationsData;
+    },
+    staleTime: 10_000,
+  });
 
   useEffect(() => {
-    load();
+    setClientPerf(getClientPerfSnapshot());
+    const id = setInterval(() => {
+      setClientPerf(getClientPerfSnapshot());
+    }, 2000);
+    return () => clearInterval(id);
   }, []);
 
   async function runConnectivityCheck() {
@@ -113,7 +136,7 @@ export default function IntegrationsPage() {
       if (res.ok) {
         const json = await res.json();
         setTestResults(json.results ?? []);
-        await load();
+        await refetch();
       }
     } finally {
       setTesting(false);
@@ -289,6 +312,125 @@ export default function IntegrationsPage() {
           )}
         </section>
       </div>
+
+      {/* Runtime Performance Telemetry */}
+      <section className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[14px] font-semibold">
+            <Gauge className="h-4 w-4 text-[#14B8A6]" /> Runtime Performance Telemetry
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="neutral">Passive Web Vitals + Server-Timing</Badge>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setClientPerf(getClientPerfSnapshot());
+                refetch();
+              }}
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh
+            </Button>
+          </div>
+        </div>
+
+        {/* Client Web Vitals Strip */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 px-3 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">FCP</div>
+            <div className="mt-0.5 font-mono text-[15px] font-semibold">
+              {clientPerf?.fcpMs !== null && clientPerf?.fcpMs !== undefined
+                ? `${clientPerf.fcpMs}ms`
+                : "—"}
+            </div>
+          </div>
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 px-3 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">LCP</div>
+            <div className="mt-0.5 font-mono text-[15px] font-semibold">
+              {clientPerf?.lcpMs !== null && clientPerf?.lcpMs !== undefined
+                ? `${clientPerf.lcpMs}ms`
+                : "—"}
+            </div>
+          </div>
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 px-3 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">INP</div>
+            <div className="mt-0.5 font-mono text-[15px] font-semibold">
+              {clientPerf?.inpMs !== null && clientPerf?.inpMs !== undefined
+                ? `${clientPerf.inpMs}ms`
+                : "—"}
+            </div>
+          </div>
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 px-3 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">CLS</div>
+            <div className="mt-0.5 font-mono text-[15px] font-semibold">
+              {clientPerf ? clientPerf.cls.toFixed(3) : "0.000"}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* UI Interaction & Route Paint Latencies */}
+          <div className="space-y-2">
+            <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+              UI Interaction & Route Paint Timings (Client)
+            </div>
+            <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 p-3 font-mono text-[11px] space-y-1.5 max-h-40 overflow-y-auto">
+              {clientPerf &&
+              (clientPerf.interactions.length > 0 || clientPerf.routeTransitions.length > 0) ? (
+                <>
+                  {clientPerf.interactions.slice(0, 8).map((item, idx) => (
+                    <div key={`int-${idx}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[var(--text-secondary)]">{item.name}</span>
+                      <span className="shrink-0 text-[var(--text-primary)]">{item.durationMs}ms</span>
+                    </div>
+                  ))}
+                  {clientPerf.routeTransitions.slice(0, 6).map((rt, idx) => (
+                    <div key={`rt-${idx}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[var(--text-secondary)]">{rt.name}</span>
+                      <span className="shrink-0 text-[#0F766E] dark:text-[#2DD4BF]">
+                        {rt.durationMs}ms
+                      </span>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="text-[var(--text-muted)]">
+                  Open menus, toggle theme, or navigate routes to capture live paint timings.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Server API & DB Latency Breakdown */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[12px] font-medium text-[var(--text-secondary)]">
+              <span>Server API & Database Latency</span>
+              {data.serverPerf && data.serverPerf.sampleCount > 0 && (
+                <span className="font-mono text-[11px]">
+                  avg {data.serverPerf.avgTotalMs}ms · p95 {data.serverPerf.p95TotalMs}ms · db{" "}
+                  {data.serverPerf.avgDbMs}ms
+                </span>
+              )}
+            </div>
+            <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 p-3 font-mono text-[11px] space-y-1.5 max-h-40 overflow-y-auto">
+              {data.serverPerf && Object.keys(data.serverPerf.byRoute).length > 0 ? (
+                Object.entries(data.serverPerf.byRoute).map(([route, stats]) => (
+                  <div key={route} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[var(--text-secondary)]">{route}</span>
+                    <span className="shrink-0 text-[var(--text-primary)]">
+                      {stats.avgMs}ms avg ({stats.maxMs}ms max · {stats.avgQueries}q)
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="text-[var(--text-muted)]">
+                  No API requests recorded in this server instance yet.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section className="rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
         <div className="border-b border-[var(--border-primary)] px-4 py-3 text-[14px] font-semibold">

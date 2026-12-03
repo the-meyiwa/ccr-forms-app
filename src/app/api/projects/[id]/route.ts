@@ -3,21 +3,38 @@ import { z } from "zod";
 import { getAuthSession } from "@/lib/auth";
 import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
 import { createProjectRecord, getFullProject } from "@/lib/db/projects";
+import { buildServerTimingHeader, recordServerMetric } from "@/lib/server-perf";
 
 export async function GET(
   _req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const startedAt = performance.now();
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
+  const dbStart = performance.now();
   const full = await getFullProject(id, session.workspace.id);
+  const dbMs = performance.now() - dbStart;
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
-  return NextResponse.json(full);
+  const totalMs = performance.now() - startedAt;
+  recordServerMetric({
+    route: "/api/projects/[id]",
+    totalMs,
+    dbMs,
+    queryCount: 9,
+    status: 200,
+    cacheHit: false,
+  });
+  return NextResponse.json(full, {
+    headers: {
+      "Server-Timing": buildServerTimingHeader({ totalMs, dbMs, queryCount: 9 }),
+    },
+  });
 }
 
 const patchProjectSchema = z.object({

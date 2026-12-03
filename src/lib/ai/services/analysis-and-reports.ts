@@ -1,5 +1,5 @@
 import { getDb, newId, nowIso, logAudit, type SqlParam } from "@/lib/db/sqlite";
-import { getFullProject } from "@/lib/db/projects";
+import { getFullProject, type FullProjectData } from "@/lib/db/projects";
 import { safeJsonParse } from "@/lib/utils";
 import { extractFindingsForSubmission } from "./response-extraction";
 import {
@@ -28,7 +28,10 @@ export interface DescriptiveStatBlock {
   }>;
 }
 
-export async function computeDescriptiveStats(projectId: string): Promise<{
+export async function computeDescriptiveStats(
+  projectId: string,
+  preloadedFull?: FullProjectData | null
+): Promise<{
   totalSubmissions: number;
   formSubmissions: number;
   conversationalSubmissions: number;
@@ -36,10 +39,20 @@ export async function computeDescriptiveStats(projectId: string): Promise<{
   questionStats: DescriptiveStatBlock[];
 }> {
   const db = await getDb();
-  const subs = await db.queryAll(
-    "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
-    projectId
-  );
+  const [subs, full, allAnswerRows] = await Promise.all([
+    db.queryAll(
+      "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
+      projectId
+    ),
+    preloadedFull !== undefined ? Promise.resolve(preloadedFull) : getFullProject(projectId),
+    db.queryAll<{ question_id: string; raw_value: string; parsed_value_json: string | null }>(
+      `SELECT sa.question_id, sa.raw_value, sa.parsed_value_json
+       FROM submission_answers sa
+       JOIN submissions s ON s.id = sa.submission_id
+       WHERE s.project_id = ?`,
+      projectId
+    ),
+  ]);
 
   const totalSubmissions = subs.length;
   const formSubs = subs.filter((s) => s.collection_mode === "form");
@@ -52,7 +65,6 @@ export async function computeDescriptiveStats(projectId: string): Promise<{
       ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
       : null;
 
-  const full = await getFullProject(projectId);
   if (!full || formSubs.length === 0) {
     return {
       totalSubmissions,
@@ -61,6 +73,18 @@ export async function computeDescriptiveStats(projectId: string): Promise<{
       avgDurationSeconds,
       questionStats: [],
     };
+  }
+
+  // Group all answers in-memory in O(n) instead of N+1 per-question queries
+  const answersByQuestion = new Map<
+    string,
+    Array<{ raw_value: string; parsed_value_json: string | null }>
+  >();
+  for (const row of allAnswerRows) {
+    const qId = String(row.question_id);
+    const list = answersByQuestion.get(qId) ?? [];
+    list.push(row);
+    answersByQuestion.set(qId, list);
   }
 
   const questionStats: DescriptiveStatBlock[] = [];
@@ -81,11 +105,7 @@ export async function computeDescriptiveStats(projectId: string): Promise<{
       continue;
     }
 
-    const rows = await db.queryAll(
-      `SELECT raw_value, parsed_value_json FROM submission_answers
-       WHERE question_id = ?`,
-      q.id
-    );
+    const rows = answersByQuestion.get(q.id) ?? [];
 
     const sampleSize = rows.length;
     const missingCount = Math.max(0, formSubCount - sampleSize);
@@ -418,17 +438,42 @@ export interface CrossRespondentComparison {
   methodologyNote: string;
 }
 
-export async function computeResearchCoverageAndComparison(projectId: string): Promise<{
+export async function computeResearchCoverageAndComparison(
+  projectId: string,
+  preloadedFull?: FullProjectData | null
+): Promise<{
   dimensionCoverage: DimensionCoverageItem[];
   emergentThemes: Array<{ id: string; name: string; frequencyCount: number; respondentPercentage: number }>;
   crossRespondent: CrossRespondentComparison;
 }> {
   const db = await getDb();
-  const full = await getFullProject(projectId);
-  const subs = await db.queryAll(
-    "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
-    projectId
-  );
+  const [full, subs, themes, themeEvidence, findings, sessions] = await Promise.all([
+    preloadedFull !== undefined ? Promise.resolve(preloadedFull) : getFullProject(projectId),
+    db.queryAll(
+      "SELECT id, collection_mode, duration_seconds FROM submissions WHERE project_id = ?",
+      projectId
+    ),
+    db.queryAll(
+      "SELECT id, name, dimension_id, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
+      projectId
+    ),
+    db.queryAll(
+      `SELECT te.theme_id, te.submission_id
+       FROM theme_evidence te
+       JOIN themes t ON t.id = te.theme_id
+       WHERE t.project_id = ? AND t.is_excluded = 0 AND t.merged_into_id IS NULL`,
+      projectId
+    ),
+    db.queryAll(
+      "SELECT submission_id, dimension_id FROM extracted_findings WHERE project_id = ?",
+      projectId
+    ),
+    db.queryAll(
+      "SELECT coverage_json FROM collection_sessions WHERE project_id = ?",
+      projectId
+    ),
+  ]);
+
   const subModeMap = new Map<string, "form" | "conversational">();
   for (const s of subs) {
     subModeMap.set(
@@ -437,26 +482,6 @@ export async function computeResearchCoverageAndComparison(projectId: string): P
     );
   }
   const totalSubs = subs.length;
-
-  const themes = await db.queryAll(
-    "SELECT id, name, dimension_id, frequency_count, respondent_percentage FROM themes WHERE project_id = ? AND is_excluded = 0 AND merged_into_id IS NULL ORDER BY frequency_count DESC",
-    projectId
-  );
-  const themeEvidence = await db.queryAll(
-    `SELECT te.theme_id, te.submission_id
-     FROM theme_evidence te
-     JOIN themes t ON t.id = te.theme_id
-     WHERE t.project_id = ? AND t.is_excluded = 0 AND t.merged_into_id IS NULL`,
-    projectId
-  );
-  const findings = await db.queryAll(
-    "SELECT submission_id, dimension_id FROM extracted_findings WHERE project_id = ?",
-    projectId
-  );
-  const sessions = await db.queryAll(
-    "SELECT coverage_json FROM collection_sessions WHERE project_id = ?",
-    projectId
-  );
 
   const dimensionCoverage: DimensionCoverageItem[] = (full?.dimensions ?? []).map((dim) => {
     const dimThemeIds = new Set(
@@ -587,14 +612,17 @@ export interface AnalyticalLimitation {
   detail: string;
 }
 
-export async function computeContradictionsAndLimitations(projectId: string): Promise<{
+export async function computeContradictionsAndLimitations(
+  projectId: string,
+  preloadedFull?: FullProjectData | null
+): Promise<{
   contradictions: SurfacedContradiction[];
   analyticalLimitations: AnalyticalLimitation[];
 }> {
   const db = await getDb();
-  const full = await getFullProject(projectId);
 
-  const [ctxRows, findingRows, subs] = await Promise.all([
+  const [full, ctxRows, findingRows, subs] = await Promise.all([
+    preloadedFull !== undefined ? Promise.resolve(preloadedFull) : getFullProject(projectId),
     db.queryAll(
       `SELECT sc.id, sc.description, sc.evidence_quote, sc.created_at, r.anonymous_code
        FROM session_context sc

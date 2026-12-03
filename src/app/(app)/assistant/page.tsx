@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Sparkles,
   Plus,
@@ -32,6 +33,62 @@ const STARTER_PROMPTS = [
   "Summarize the main themes and generate a research report for this project.",
 ];
 
+/**
+ * Isolated composer input so typing keystrokes never re-renders the assistant transcript,
+ * history list, draft editors, or Context Inspector.
+ */
+const AssistantComposer = React.memo(function AssistantComposer({
+  sending,
+  onSend,
+}: {
+  sending: boolean;
+  onSend: (text: string) => Promise<boolean>;
+}) {
+  const [input, setInput] = useState("");
+
+  async function submit() {
+    const trimmed = input.trim();
+    if (!trimmed || sending) return;
+    setInput("");
+    const ok = await onSend(trimmed);
+    if (!ok) {
+      setInput(trimmed);
+    }
+  }
+
+  return (
+    <div className="border-t border-[var(--border-primary)] p-3 pb-safe sm:pb-3 shrink-0">
+      <div className="mx-auto flex max-w-2xl items-end gap-2">
+        <textarea
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          rows={2}
+          disabled={sending}
+          placeholder="Ask the Research Assistant to design a survey, critique questions, or analyze responses..."
+          className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[15px] sm:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none"
+        />
+        <Button
+          variant="ai"
+          size="md"
+          onClick={submit}
+          loading={sending}
+          disabled={!input.trim()}
+          aria-label="Send message"
+          className="h-10 w-10 sm:w-auto sm:px-3.5 shrink-0"
+        >
+          <Send className="h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  );
+});
+
 export default function ResearchAssistantPage() {
   return (
     <React.Suspense
@@ -48,30 +105,66 @@ export default function ResearchAssistantPage() {
 
 function ResearchAssistantInner() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const initialProjectId = searchParams.get("projectId");
   const { toast } = useToast();
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const [aiConfigured, setAiConfigured] = useState(false);
-  const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     initialProjectId ?? ""
   );
   const [conversations, setConversations] = useState<AssistantConversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
-  const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<"chat" | "history" | "context">("chat");
-  const [contextSnapshot, setContextSnapshot] = useState<{
+
+  const { data: projects = [] } = useQuery<Project[]>({
+    queryKey: ["projects"],
+    queryFn: async () => {
+      const res = await fetch("/api/projects");
+      if (!res.ok) return [];
+      const j = await res.json();
+      return (j.projects ?? []) as Project[];
+    },
+    staleTime: 30_000,
+  });
+
+  const { data: contextSnapshot = null } = useQuery<{
     submissions: number;
     themes: number;
     insights: number;
     dimensions: number;
     reports: number;
-  } | null>(null);
+  } | null>({
+    queryKey: ["assistant-context", selectedProjectId],
+    enabled: Boolean(selectedProjectId),
+    queryFn: async () => {
+      const [ins, rep] = await Promise.all([
+        fetch(`/api/projects/${selectedProjectId}/insights`).then((r) =>
+          r.ok ? r.json() : null
+        ),
+        fetch(`/api/projects/${selectedProjectId}/reports`).then((r) =>
+          r.ok ? r.json() : null
+        ),
+      ]);
+      return {
+        submissions: ins?.stats?.totalSubmissions ?? 0,
+        themes: Array.isArray(ins?.themes)
+          ? ins.themes.filter((t: { is_excluded?: boolean }) => !t.is_excluded).length
+          : 0,
+        insights: Array.isArray(ins?.insights) ? ins.insights.length : 0,
+        dimensions: Array.isArray(ins?.researchCoverage)
+          ? ins.researchCoverage.length
+          : 0,
+        reports: Array.isArray(rep?.reports) ? rep.reports.length : 0,
+      };
+    },
+    staleTime: 30_000,
+  });
 
   // Editable draft state for pending create_project actions
   const [draftEdits, setDraftEdits] = useState<
@@ -98,41 +191,8 @@ function ResearchAssistantInner() {
   }, []);
 
   useEffect(() => {
-    fetch("/api/projects")
-      .then((r) => r.json())
-      .then((j) => setProjects(j.projects ?? []))
-      .catch(() => {});
     loadConversations();
   }, [loadConversations]);
-
-  // Retrieve real project dataset metrics for Context Inspector (never imply unretrieved data)
-  useEffect(() => {
-    if (!selectedProjectId) {
-      setContextSnapshot(null);
-      return;
-    }
-    let cancelled = false;
-    Promise.all([
-      fetch(`/api/projects/${selectedProjectId}/insights`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`/api/projects/${selectedProjectId}/reports`).then((r) => (r.ok ? r.json() : null)),
-    ])
-      .then(([ins, rep]) => {
-        if (cancelled) return;
-        setContextSnapshot({
-          submissions: ins?.stats?.totalSubmissions ?? 0,
-          themes: Array.isArray(ins?.themes) ? ins.themes.filter((t: { is_excluded?: boolean }) => !t.is_excluded).length : 0,
-          insights: Array.isArray(ins?.insights) ? ins.insights.length : 0,
-          dimensions: Array.isArray(ins?.researchCoverage) ? ins.researchCoverage.length : 0,
-          reports: Array.isArray(rep?.reports) ? rep.reports.length : 0,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setContextSnapshot(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedProjectId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -151,40 +211,43 @@ function ResearchAssistantInner() {
     setMobileTab("chat");
   }
 
-  async function sendMessage(textOverride?: string) {
-    const text = (textOverride ?? input).trim();
-    if (!text || sending) return;
-    setInput("");
-    setSending(true);
+  const sendMessage = useCallback(
+    async (textInput: string): Promise<boolean> => {
+      const text = textInput.trim();
+      if (!text || sending) return false;
+      setSending(true);
 
-    try {
-      const res = await fetch("/api/assistant", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "message",
-          conversationId: activeConvId,
-          projectId: selectedProjectId || null,
-          content: text,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to send");
+      try {
+        const res = await fetch("/api/assistant", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "message",
+            conversationId: activeConvId,
+            projectId: selectedProjectId || null,
+            content: text,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? "Failed to send");
 
-      setActiveConvId(data.conversationId);
-      setMessages((prev) => [...prev, data.userMessage, data.assistantMessage]);
-      loadConversations(data.conversationId);
-    } catch (err) {
-      setInput(text);
-      toast({
-        title: "Assistant error",
-        description: err instanceof Error ? err.message : "Could not reach assistant.",
-        variant: "error",
-      });
-    } finally {
-      setSending(false);
-    }
-  }
+        setActiveConvId(data.conversationId);
+        setMessages((prev) => [...prev, data.userMessage, data.assistantMessage]);
+        loadConversations(data.conversationId);
+        return true;
+      } catch (err) {
+        toast({
+          title: "Assistant error",
+          description: err instanceof Error ? err.message : "Could not reach assistant.",
+          variant: "error",
+        });
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeConvId, loadConversations, selectedProjectId, sending, toast]
+  );
 
   async function executeProposal(msg: AssistantMessage) {
     if (!msg.proposed_action) return;
@@ -237,6 +300,8 @@ function ResearchAssistantInner() {
       );
 
       if (msg.proposed_action.action_type === "create_project" && data.projectId) {
+        queryClient.invalidateQueries({ queryKey: ["projects"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
         toast({
           title: "Draft project saved",
           description: `"${data.projectTitle}" is ready in your Form Builder.`,
@@ -645,36 +710,8 @@ function ResearchAssistantInner() {
           )}
         </div>
 
-        {/* Chat Input */}
-        <div className="border-t border-[var(--border-primary)] p-3 pb-safe sm:pb-3 shrink-0">
-          <div className="mx-auto flex max-w-2xl items-end gap-2">
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  sendMessage();
-                }
-              }}
-              rows={2}
-              disabled={sending}
-              placeholder="Ask the Research Assistant to design a survey, critique questions, or analyze responses..."
-              className="flex-1 resize-none rounded-md border border-[var(--border-primary)] bg-[var(--bg-primary)] px-3 py-2 text-[15px] sm:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[#14B8A6] focus:outline-none"
-            />
-            <Button
-              variant="ai"
-              size="md"
-              onClick={() => sendMessage()}
-              loading={sending}
-              disabled={!input.trim()}
-              aria-label="Send message"
-              className="h-10 w-10 sm:w-auto sm:px-3.5 shrink-0"
-            >
-              <Send className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
+        {/* Chat Input — isolated so keystrokes never re-render the transcript */}
+        <AssistantComposer sending={sending} onSend={sendMessage} />
       </section>
 
       {/* Right Context & Draft Inspector Panel (visible on desktop xl AND mobile "Context" tab) */}

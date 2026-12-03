@@ -68,23 +68,36 @@ export async function getFullProject(
 ): Promise<FullProjectData | null> {
   const db = await getDb();
 
-  const pRow = workspaceId
-    ? await db.queryOne(
-        "SELECT * FROM projects WHERE id = ? AND workspace_id = ?",
-        projectId,
-        workspaceId
-      )
-    : await db.queryOne("SELECT * FROM projects WHERE id = ?", projectId);
+  // Round 1: fetch project + top-level project-scoped tables in parallel (5 -> 1 round-trip)
+  const [pRow, initialSettingsRow, objRows, dimRows, initialFormRow] =
+    await Promise.all([
+      workspaceId
+        ? db.queryOne(
+            "SELECT * FROM projects WHERE id = ? AND workspace_id = ?",
+            projectId,
+            workspaceId
+          )
+        : db.queryOne("SELECT * FROM projects WHERE id = ?", projectId),
+      db.queryOne(
+        "SELECT * FROM project_settings WHERE project_id = ?",
+        projectId
+      ),
+      db.queryAll(
+        "SELECT * FROM research_objectives WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
+        projectId
+      ),
+      db.queryAll(
+        "SELECT * FROM research_dimensions WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
+        projectId
+      ),
+      db.queryOne("SELECT * FROM forms WHERE project_id = ?", projectId),
+    ]);
 
   if (!pRow) return null;
 
   const project = mapProjectRow(pRow);
 
-  let sRow = await db.queryOne(
-    "SELECT * FROM project_settings WHERE project_id = ?",
-    projectId
-  );
-
+  let sRow = initialSettingsRow;
   if (!sRow) {
     const sId = newId();
     const ts = nowIso();
@@ -123,12 +136,7 @@ export async function getFullProject(
     updated_at: String(sRow.updated_at),
   };
 
-  const objectives = (
-    await db.queryAll(
-      "SELECT * FROM research_objectives WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
-      projectId
-    )
-  ).map((o) => ({
+  const objectives = objRows.map((o) => ({
     id: String(o.id),
     project_id: String(o.project_id),
     title: String(o.title),
@@ -137,12 +145,7 @@ export async function getFullProject(
     created_at: String(o.created_at),
   }));
 
-  const dimensions = (
-    await db.queryAll(
-      "SELECT * FROM research_dimensions WHERE project_id = ? ORDER BY order_index ASC, created_at ASC",
-      projectId
-    )
-  ).map((d) => ({
+  const dimensions = dimRows.map((d) => ({
     id: String(d.id),
     project_id: String(d.project_id),
     name: String(d.name),
@@ -156,11 +159,7 @@ export async function getFullProject(
     created_at: String(d.created_at),
   }));
 
-  let formRow = await db.queryOne(
-    "SELECT * FROM forms WHERE project_id = ?",
-    projectId
-  );
-
+  let formRow = initialFormRow;
   if (!formRow) {
     const fId = newId();
     const secId = newId();
@@ -190,12 +189,27 @@ export async function getFullProject(
     updated_at: String(formRow.updated_at),
   };
 
-  const sections: FormSection[] = (
-    await db.queryAll(
+  // Round 2: fetch all form-scoped tables in parallel (4 -> 1 round-trip)
+  const [secRows, qRows, optRows, ruleRows] = await Promise.all([
+    db.queryAll(
       "SELECT * FROM form_sections WHERE form_id = ? ORDER BY order_index ASC",
       form.id
-    )
-  ).map((s) => ({
+    ),
+    db.queryAll(
+      "SELECT * FROM questions WHERE form_id = ? ORDER BY order_index ASC",
+      form.id
+    ),
+    db.queryAll(
+      `SELECT qo.* FROM question_options qo
+       JOIN questions q ON q.id = qo.question_id
+       WHERE q.form_id = ?
+       ORDER BY qo.order_index ASC`,
+      form.id
+    ),
+    db.queryAll("SELECT * FROM conditional_rules WHERE form_id = ?", form.id),
+  ]);
+
+  const sections: FormSection[] = secRows.map((s) => ({
     id: String(s.id),
     form_id: String(s.form_id),
     title: String(s.title),
@@ -203,19 +217,6 @@ export async function getFullProject(
     order_index: Number(s.order_index),
     has_page_break: Boolean(s.has_page_break),
   }));
-
-  const qRows = await db.queryAll(
-    "SELECT * FROM questions WHERE form_id = ? ORDER BY order_index ASC",
-    form.id
-  );
-
-  const optRows = await db.queryAll(
-    `SELECT qo.* FROM question_options qo
-     JOIN questions q ON q.id = qo.question_id
-     WHERE q.form_id = ?
-     ORDER BY qo.order_index ASC`,
-    form.id
-  );
 
   const optsByQ = new Map<string, QuestionOption[]>();
   for (const o of optRows) {
@@ -249,9 +250,7 @@ export async function getFullProject(
     options: optsByQ.get(String(q.id)) ?? [],
   }));
 
-  const conditionalRules: ConditionalRule[] = (
-    await db.queryAll("SELECT * FROM conditional_rules WHERE form_id = ?", form.id)
-  ).map((r) => ({
+  const conditionalRules: ConditionalRule[] = ruleRows.map((r) => ({
     id: String(r.id),
     form_id: String(r.form_id),
     source_question_id: String(r.source_question_id),

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import bcrypt from "bcryptjs";
 import { getDb, newId, nowIso, logAudit, type DbClient } from "@/lib/db/sqlite";
@@ -169,7 +170,7 @@ export async function clearSession(): Promise<void> {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
-export async function getAuthSession(): Promise<SessionContext | null> {
+async function loadAuthSessionUncached(): Promise<SessionContext | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
@@ -253,6 +254,12 @@ export async function getAuthSession(): Promise<SessionContext | null> {
   };
 }
 
+/**
+ * Per-request memoized session lookup so nested Server Components & layouts
+ * share a single database round-trip.
+ */
+export const getAuthSession = cache(loadAuthSessionUncached);
+
 export async function switchActiveWorkspace(params: {
   sessionId: string;
   userId: string;
@@ -274,7 +281,7 @@ export async function switchActiveWorkspace(params: {
     params.sessionId
   );
 
-  const updated = await getAuthSession();
+  const updated = await loadAuthSessionUncached();
   if (!updated) throw new Error("Session not found.");
   return updated;
 }
@@ -424,7 +431,7 @@ export async function signInUser(
   }
 
   await createSessionForUser(String(row.id));
-  const session = await getAuthSession();
+  const session = await loadAuthSessionUncached();
   if (!session) throw new Error("Failed to establish session.");
   return session;
 }

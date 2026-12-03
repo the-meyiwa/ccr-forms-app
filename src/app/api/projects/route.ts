@@ -4,8 +4,10 @@ import { getAuthSession } from "@/lib/auth";
 import { getDb } from "@/lib/db/sqlite";
 import { createProjectRecord, mapProjectRow } from "@/lib/db/projects";
 import { RESEARCH_TEMPLATES } from "@/lib/db/templates";
+import { buildServerTimingHeader, recordServerMetric } from "@/lib/server-perf";
 
 export async function GET(req: Request) {
+  const startedAt = performance.now();
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -17,6 +19,7 @@ export async function GET(req: Request) {
   const search = url.searchParams.get("q")?.trim().toLowerCase();
 
   const db = await getDb();
+  const dbStart = performance.now();
   const rows = await db.queryAll(
     `SELECT p.*,
             (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as response_count,
@@ -26,6 +29,7 @@ export async function GET(req: Request) {
      ORDER BY p.updated_at DESC`,
     session.workspace.id
   );
+  const dbMs = performance.now() - dbStart;
 
   let projects = rows.map((r) => {
     const mapped = mapProjectRow(r);
@@ -50,7 +54,24 @@ export async function GET(req: Request) {
     );
   }
 
-  return NextResponse.json({ projects });
+  const totalMs = performance.now() - startedAt;
+  recordServerMetric({
+    route: "/api/projects",
+    totalMs,
+    dbMs,
+    queryCount: 1,
+    status: 200,
+    cacheHit: false,
+  });
+
+  return NextResponse.json(
+    { projects },
+    {
+      headers: {
+        "Server-Timing": buildServerTimingHeader({ totalMs, dbMs, queryCount: 1 }),
+      },
+    }
+  );
 }
 
 const createProjectSchema = z.object({

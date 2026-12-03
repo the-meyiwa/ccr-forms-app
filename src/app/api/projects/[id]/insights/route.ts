@@ -11,6 +11,7 @@ import {
 } from "@/lib/ai/services/analysis-and-reports";
 import { safeJsonParse } from "@/lib/utils";
 import { isAiConfigured } from "@/lib/ai/provider";
+import { buildServerTimingHeader, recordServerMetric } from "@/lib/server-perf";
 import {
   normalizeInsightCategory,
   type InsightEvidenceRef,
@@ -20,11 +21,13 @@ export async function GET(
   _req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const startedAt = performance.now();
   const session = await getAuthSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { id } = await context.params;
+  const dbStart = performance.now();
   const full = await getFullProject(id, session.workspace.id);
   if (!full) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
@@ -33,44 +36,85 @@ export async function GET(
   const db = await getDb();
   const dimMap = new Map(full.dimensions.map((d) => [d.id, d.name]));
 
-  const themeRows = await db.queryAll(
-    `SELECT * FROM themes WHERE project_id = ? AND merged_into_id IS NULL ORDER BY is_excluded ASC, frequency_count DESC`,
-    id
-  );
+  // Single batched parallel round: eliminates N+1 theme_evidence queries and 3x redundant getFullProject calls
+  const [
+    themeRows,
+    allEvRows,
+    insightRows,
+    stats,
+    coverageAndComparison,
+    contradictionsAndLimitations,
+    lastAudit,
+    aiConfigured,
+  ] = await Promise.all([
+    db.queryAll(
+      `SELECT * FROM themes WHERE project_id = ? AND merged_into_id IS NULL ORDER BY is_excluded ASC, frequency_count DESC`,
+      id
+    ),
+    db.queryAll(
+      `SELECT te.* FROM theme_evidence te
+       JOIN themes t ON t.id = te.theme_id
+       WHERE t.project_id = ? AND t.merged_into_id IS NULL
+       ORDER BY te.created_at DESC`,
+      id
+    ),
+    db.queryAll(
+      "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
+      id
+    ),
+    computeDescriptiveStats(id, full),
+    computeResearchCoverageAndComparison(id, full),
+    computeContradictionsAndLimitations(id, full),
+    db.queryOne(
+      `SELECT metadata_json, created_at FROM audit_logs
+       WHERE workspace_id = ? AND entity_id = ? AND action = 'insights.processed'
+       ORDER BY created_at DESC LIMIT 1`,
+      session.workspace.id,
+      id
+    ),
+    isAiConfigured(),
+  ]);
+  const dbMs = performance.now() - dbStart;
 
-  const themes = [];
-  for (const t of themeRows) {
-    const evRows = await db.queryAll(
-      "SELECT * FROM theme_evidence WHERE theme_id = ? ORDER BY created_at DESC",
-      String(t.id)
-    );
-    themes.push({
-      id: String(t.id),
-      project_id: String(t.project_id),
-      name: String(t.name),
-      description: String(t.description ?? ""),
-      dimension_id: t.dimension_id ? String(t.dimension_id) : null,
-      dimension_name: t.dimension_id
-        ? dimMap.get(String(t.dimension_id)) ?? null
-        : null,
-      is_excluded: Boolean(t.is_excluded),
-      frequency_count: Number(t.frequency_count ?? 0),
-      respondent_percentage: Number(t.respondent_percentage ?? 0),
-      evidence: evRows.map((e) => ({
-        id: String(e.id),
-        theme_id: String(e.theme_id),
-        submission_id: String(e.submission_id),
-        quote: String(e.quote),
-        respondent_code: String(e.respondent_code),
-        created_at: String(e.created_at),
-      })),
+  const evByTheme = new Map<
+    string,
+    Array<{
+      id: string;
+      theme_id: string;
+      submission_id: string;
+      quote: string;
+      respondent_code: string;
+      created_at: string;
+    }>
+  >();
+  for (const e of allEvRows) {
+    const tid = String(e.theme_id);
+    const list = evByTheme.get(tid) ?? [];
+    list.push({
+      id: String(e.id),
+      theme_id: tid,
+      submission_id: String(e.submission_id),
+      quote: String(e.quote),
+      respondent_code: String(e.respondent_code),
+      created_at: String(e.created_at),
     });
+    evByTheme.set(tid, list);
   }
 
-  const insightRows = await db.queryAll(
-    "SELECT * FROM ai_insights WHERE project_id = ? ORDER BY created_at DESC",
-    id
-  );
+  const themes = themeRows.map((t) => ({
+    id: String(t.id),
+    project_id: String(t.project_id),
+    name: String(t.name),
+    description: String(t.description ?? ""),
+    dimension_id: t.dimension_id ? String(t.dimension_id) : null,
+    dimension_name: t.dimension_id
+      ? dimMap.get(String(t.dimension_id)) ?? null
+      : null,
+    is_excluded: Boolean(t.is_excluded),
+    frequency_count: Number(t.frequency_count ?? 0),
+    respondent_percentage: Number(t.respondent_percentage ?? 0),
+    evidence: evByTheme.get(String(t.id)) ?? [],
+  }));
 
   const insights = insightRows.map((i) => ({
     id: String(i.id),
@@ -88,19 +132,6 @@ export async function GET(
     created_at: String(i.created_at),
   }));
 
-  const [stats, coverageAndComparison, contradictionsAndLimitations, lastAudit] = await Promise.all([
-    computeDescriptiveStats(id),
-    computeResearchCoverageAndComparison(id),
-    computeContradictionsAndLimitations(id),
-    db.queryOne(
-      `SELECT metadata_json, created_at FROM audit_logs
-       WHERE workspace_id = ? AND entity_id = ? AND action = 'insights.processed'
-       ORDER BY created_at DESC LIMIT 1`,
-      session.workspace.id,
-      id
-    ),
-  ]);
-
   const lastProcessedMeta = lastAudit
     ? {
         ...safeJsonParse<Record<string, unknown>>(
@@ -111,18 +142,35 @@ export async function GET(
       }
     : null;
 
-  return NextResponse.json({
-    aiConfigured: await isAiConfigured(),
-    stats,
-    themes,
-    insights,
-    researchCoverage: coverageAndComparison.dimensionCoverage,
-    emergentThemes: coverageAndComparison.emergentThemes,
-    crossRespondent: coverageAndComparison.crossRespondent,
-    contradictions: contradictionsAndLimitations.contradictions,
-    analyticalLimitations: contradictionsAndLimitations.analyticalLimitations,
-    lastProcessedMeta,
+  const totalMs = performance.now() - startedAt;
+  recordServerMetric({
+    route: "/api/projects/[id]/insights",
+    totalMs,
+    dbMs,
+    queryCount: 15,
+    status: 200,
+    cacheHit: false,
   });
+
+  return NextResponse.json(
+    {
+      aiConfigured,
+      stats,
+      themes,
+      insights,
+      researchCoverage: coverageAndComparison.dimensionCoverage,
+      emergentThemes: coverageAndComparison.emergentThemes,
+      crossRespondent: coverageAndComparison.crossRespondent,
+      contradictions: contradictionsAndLimitations.contradictions,
+      analyticalLimitations: contradictionsAndLimitations.analyticalLimitations,
+      lastProcessedMeta,
+    },
+    {
+      headers: {
+        "Server-Timing": buildServerTimingHeader({ totalMs, dbMs, queryCount: 15 }),
+      },
+    }
+  );
 }
 
 export async function POST(

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import {
   Search,
   Building2,
@@ -55,9 +56,8 @@ interface DirectoryResponse {
 export default function DiscoverDirectoryPage() {
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [tab, setTab] = useState<"all" | "workspaces" | "researchers" | "studies">("all");
-  const [data, setData] = useState<DirectoryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
 
   useEffect(() => {
@@ -67,24 +67,27 @@ export default function DiscoverDirectoryPage() {
       .catch(() => {});
   }, []);
 
-  const load = useCallback(async (q: string, t: string) => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ type: t });
-      if (q.trim()) params.set("q", q.trim());
-      const res = await fetch(`/api/directory?${params.toString()}`);
-      if (res.ok) setData(await res.json());
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     const timer = setTimeout(() => {
-      load(query, tab);
-    }, 180);
+      setDebouncedQuery(query.trim());
+    }, 150);
     return () => clearTimeout(timer);
-  }, [query, tab, load]);
+  }, [query]);
+
+  const { data, isLoading } = useQuery<DirectoryResponse>({
+    queryKey: ["directory", debouncedQuery, tab],
+    queryFn: async () => {
+      const params = new URLSearchParams({ type: tab });
+      if (debouncedQuery) params.set("q", debouncedQuery);
+      const res = await fetch(`/api/directory?${params.toString()}`);
+      if (!res.ok) throw new Error("Failed to load directory");
+      return (await res.json()) as DirectoryResponse;
+    },
+    placeholderData: (prev) => prev,
+    staleTime: 30_000,
+  });
+
+  const loading = isLoading && !data;
 
   const totalCount =
     (data?.workspaces.length ?? 0) +

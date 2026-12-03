@@ -22,17 +22,21 @@
   --accent-amber: #f59e0b;
   --accent-blue: #3b82f6;
 
-  /* Restrained Motion System Tokens (Section 3.2) */
+  /* Performance-tuned Motion System Tokens (Phase 3) */
   --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --motion-micro: 120ms;
-  --motion-button: 140ms;
-  --motion-dropdown: 175ms;
-  --motion-popover: 190ms;
-  --motion-dialog: 210ms;
-  --motion-drawer: 255ms;
-  --motion-theme: 280ms;
-  --motion-page: 195ms;
+  --motion-micro: 100ms;
+  --motion-button: 110ms;
+  --motion-dropdown-open: 120ms;
+  --motion-dropdown-close: 100ms;
+  --motion-popover: 125ms;
+  --motion-dialog-open: 165ms;
+  --motion-dialog-close: 130ms;
+  --motion-sidebar: 180ms;
+  --motion-drawer-open: 200ms;
+  --motion-drawer-close: 165ms;
+  --motion-theme: 195ms;
+  --motion-page: 140ms;
 }
 
 .dark {
@@ -81,7 +85,7 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Smooth, flicker-free theme transitions applied transiently during toggle */
+/* Smooth, fast 195ms theme transitions applied transiently during toggle */
 html.theme-transition,
 html.theme-transition body,
 html.theme-transition aside,
@@ -89,43 +93,37 @@ html.theme-transition header,
 html.theme-transition main,
 html.theme-transition section,
 html.theme-transition nav,
-html.theme-transition [data-surface],
-html.theme-transition input,
-html.theme-transition textarea,
-html.theme-transition select,
-html.theme-transition button {
-  transition-property: background-color, color, border-color, fill, stroke;
+html.theme-transition [data-surface] {
+  transition-property: background-color, color, border-color;
   transition-duration: var(--motion-theme);
   transition-timing-function: var(--motion-ease-out);
 }
 
-/* Intentional, restrained UI state transitions */
-@keyframes ccr-dropdown-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* GPU-composited dropdown menu (pre-mounted, zero layout thrash) */
+.ccr-menu-panel {
+  transform-origin: top center;
+  will-change: opacity, transform;
+  transition-property: opacity, transform;
 }
-
-@keyframes ccr-dialog-enter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.ccr-menu-panel[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition-duration: var(--motion-dropdown-open);
+  transition-timing-function: var(--motion-ease-out);
+}
+.ccr-menu-panel[data-state="closed"] {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition-duration: var(--motion-dropdown-close);
+  transition-timing-function: var(--motion-ease-in);
 }
 
 @keyframes ccr-toast-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -142,14 +140,6 @@ html.theme-transition button {
   }
 }
 
-.ccr-dropdown-enter {
-  animation: ccr-dropdown-enter var(--motion-dropdown) var(--motion-ease-out) both;
-}
-
-.ccr-dialog-enter {
-  animation: ccr-dialog-enter var(--motion-dialog) var(--motion-ease-out) both;
-}
-
 .ccr-toast-enter {
   animation: ccr-toast-enter var(--motion-popover) var(--motion-ease-out) both;
 }
@@ -159,13 +149,34 @@ html.theme-transition button {
 }
 
 .ccr-drawer-panel {
-  transition: transform var(--motion-drawer) var(--motion-ease-out);
   will-change: transform;
+  transition-property: transform;
+}
+.ccr-drawer-panel[data-state="open"] {
+  transform: translate3d(0, 0, 0);
+  transition-duration: var(--motion-drawer-open);
+  transition-timing-function: var(--motion-ease-out);
+}
+.ccr-drawer-panel[data-state="closed"] {
+  transform: translate3d(-100%, 0, 0);
+  transition-duration: var(--motion-drawer-close);
+  transition-timing-function: var(--motion-ease-in);
 }
 
 .ccr-drawer-backdrop {
-  transition: opacity var(--motion-drawer) var(--motion-ease-out);
   will-change: opacity;
+  transition-property: opacity;
+}
+.ccr-drawer-backdrop[data-state="open"] {
+  opacity: 1;
+  transition-duration: var(--motion-drawer-open);
+  transition-timing-function: var(--motion-ease-out);
+}
+.ccr-drawer-backdrop[data-state="closed"] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--motion-drawer-close);
+  transition-timing-function: var(--motion-ease-in);
 }
 
 /* Safe-area utilities for notched mobile devices and installed PWAs */

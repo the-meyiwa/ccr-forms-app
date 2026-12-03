@@ -8,6 +8,7 @@ import { getAiConfig, getAiUsageSummary, getRecentAiUsage } from "@/lib/ai/provi
 import { isSupabaseConfigured } from "@/lib/supabase/server";
 import { getCloudflareEnv } from "@/lib/cloudflare-env";
 import { safeJsonParse } from "@/lib/utils";
+import { getServerPerfSummary } from "@/lib/server-perf";
 
 export async function GET(req: Request) {
   const session = await getAuthSession();
@@ -86,26 +87,27 @@ export async function GET(req: Request) {
   }
 
   if (view === "insights") {
-    const rows = await db.queryAll(
-      `SELECT i.*, p.title as project_title
-       FROM ai_insights i
-       JOIN projects p ON p.id = i.project_id
-       WHERE i.workspace_id = ?
-       ORDER BY i.created_at DESC
-       LIMIT 50`,
-      wsId
-    );
-
-    const projectSummaries = await db.queryAll(
-      `SELECT p.id, p.title, p.status,
-              (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses,
-              (SELECT COUNT(*) FROM themes t WHERE t.project_id = p.id AND t.is_excluded = 0) as themes,
-              (SELECT COUNT(*) FROM ai_insights i WHERE i.project_id = p.id) as insights
-       FROM projects p
-       WHERE p.workspace_id = ?
-       ORDER BY p.updated_at DESC`,
-      wsId
-    );
+    const [rows, projectSummaries] = await Promise.all([
+      db.queryAll(
+        `SELECT i.*, p.title as project_title
+         FROM ai_insights i
+         JOIN projects p ON p.id = i.project_id
+         WHERE i.workspace_id = ?
+         ORDER BY i.created_at DESC
+         LIMIT 50`,
+        wsId
+      ),
+      db.queryAll(
+        `SELECT p.id, p.title, p.status,
+                (SELECT COUNT(*) FROM submissions s WHERE s.project_id = p.id) as responses,
+                (SELECT COUNT(*) FROM themes t WHERE t.project_id = p.id AND t.is_excluded = 0) as themes,
+                (SELECT COUNT(*) FROM ai_insights i WHERE i.project_id = p.id) as insights
+         FROM projects p
+         WHERE p.workspace_id = ?
+         ORDER BY p.updated_at DESC`,
+        wsId
+      ),
+    ]);
 
     return NextResponse.json({
       projectSummaries,
@@ -124,17 +126,16 @@ export async function GET(req: Request) {
   }
 
   if (view === "team") {
-    const members = await db.queryAll(
-      `SELECT wm.*, u.name as user_name, u.email as user_email, u.handle as user_handle, u.affiliation as user_affiliation
-       FROM workspace_members wm
-       JOIN users u ON u.id = wm.user_id
-       WHERE wm.workspace_id = ?
-       ORDER BY wm.created_at ASC`,
-      wsId
-    );
-
-    const auditLogs = (
-      await db.queryAll(
+    const [members, auditRows] = await Promise.all([
+      db.queryAll(
+        `SELECT wm.*, u.name as user_name, u.email as user_email, u.handle as user_handle, u.affiliation as user_affiliation
+         FROM workspace_members wm
+         JOIN users u ON u.id = wm.user_id
+         WHERE wm.workspace_id = ?
+         ORDER BY wm.created_at ASC`,
+        wsId
+      ),
+      db.queryAll(
         `SELECT a.*, u.name as user_name
          FROM audit_logs a
          LEFT JOIN users u ON u.id = a.user_id
@@ -142,8 +143,10 @@ export async function GET(req: Request) {
          ORDER BY a.created_at DESC
          LIMIT 30`,
         wsId
-      )
-    ).map((a) => ({
+      ),
+    ]);
+
+    const auditLogs = auditRows.map((a) => ({
       id: String(a.id),
       action: String(a.action),
       entity_type: String(a.entity_type),
@@ -164,8 +167,11 @@ export async function GET(req: Request) {
   }
 
   if (view === "integrations") {
-    const ai = await getAiConfig();
-    const cfEnv = await getCloudflareEnv();
+    const [ai, cfEnv, supabaseConfigured] = await Promise.all([
+      getAiConfig(),
+      getCloudflareEnv(),
+      isSupabaseConfigured(),
+    ]);
     return NextResponse.json({
       ai: {
         configured: ai.configured,
@@ -183,7 +189,7 @@ export async function GET(req: Request) {
         warnings: ai.warnings,
       },
       supabase: {
-        configured: await isSupabaseConfigured(),
+        configured: supabaseConfigured,
         localFallback:
           db.driver === "d1"
             ? "Cloudflare D1 (ccr-forms-db)"
@@ -196,6 +202,7 @@ export async function GET(req: Request) {
       aiUsageSummary: getAiUsageSummary(),
       usageSummary: getAiUsageSummary(),
       recentUsage: getRecentAiUsage(),
+      serverPerf: getServerPerfSummary(),
     });
   }
 

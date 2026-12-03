@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Users, Trash2, ShieldCheck } from "lucide-react";
 import { Input, Select } from "@/components/ui/form-controls";
 import { Badge, EmptyState, Skeleton } from "@/components/ui/primitives";
@@ -10,25 +11,22 @@ import type { Respondent } from "@/types/domain";
 
 export default function RespondentsPage() {
   const { toast } = useToast();
-  const [respondents, setRespondents] = useState<Respondent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
+  const { data: respondents = [], isLoading } = useQuery<Respondent[]>({
+    queryKey: ["workspace", "respondents"],
+    queryFn: async () => {
       const res = await fetch("/api/workspace?view=respondents");
+      if (!res.ok) throw new Error("Failed to load respondents");
       const j = await res.json();
-      setRespondents(j.respondents ?? []);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      return (j.respondents ?? []) as Respondent[];
+    },
+    staleTime: 30_000,
+  });
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  const loading = isLoading && respondents.length === 0;
 
   async function handleDelete(r: Respondent) {
     if (
@@ -45,23 +43,28 @@ export default function RespondentsPage() {
     });
     if (res.ok) {
       toast({ title: "Respondent data deleted", variant: "success" });
-      load();
+      queryClient.invalidateQueries({ queryKey: ["workspace", "respondents"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     }
   }
 
-  const filtered = respondents.filter((r) => {
-    if (typeFilter === "anonymous" && !r.is_anonymous) return false;
-    if (typeFilter === "identified" && r.is_anonymous) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return (
-        r.anonymous_code.toLowerCase().includes(q) ||
-        (r.display_name?.toLowerCase().includes(q) ?? false) ||
-        (r.email?.toLowerCase().includes(q) ?? false)
-      );
-    }
-    return true;
-  });
+  const filtered = useMemo(
+    () =>
+      respondents.filter((r) => {
+        if (typeFilter === "anonymous" && !r.is_anonymous) return false;
+        if (typeFilter === "identified" && r.is_anonymous) return false;
+        if (search.trim()) {
+          const q = search.toLowerCase();
+          return (
+            r.anonymous_code.toLowerCase().includes(q) ||
+            (r.display_name?.toLowerCase().includes(q) ?? false) ||
+            (r.email?.toLowerCase().includes(q) ?? false)
+          );
+        }
+        return true;
+      }),
+    [respondents, typeFilter, search]
+  );
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 space-y-5">

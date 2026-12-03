@@ -28,6 +28,7 @@ declare global {
     };
   } | undefined;
   var __ccrD1Migrated: boolean | undefined;
+  var __ccrD1MigratePromise: Promise<void> | undefined;
   var __ccrDbSeeded: boolean | undefined;
 }
 
@@ -128,16 +129,36 @@ export async function getDb(): Promise<DbClient> {
   if (cfEnv?.DB) {
     const adapter = createD1Adapter(cfEnv.DB);
     if (!globalThis.__ccrD1Migrated) {
-      // Idempotent auto-bootstrap in case D1 migrations haven't been run yet
-      await adapter.batch(INITIAL_SCHEMA_STATEMENTS.map((sql) => ({ sql })));
-      for (const upgrade of SCHEMA_UPGRADE_STATEMENTS) {
-        try {
-          await adapter.execute(upgrade);
-        } catch {
-          // Column or index already exists
-        }
+      if (!globalThis.__ccrD1MigratePromise) {
+        globalThis.__ccrD1MigratePromise = (async () => {
+          // Fast single-query readiness probe avoids ~50 DDL statements & failing ALTERs on every Worker cold start
+          const probe = await adapter.queryOne<{
+            has_tables: number;
+            has_upgrades: number;
+          }>(
+            `SELECT
+              (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='uploaded_files') as has_tables,
+              (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_workspaces_public') as has_upgrades`
+          );
+
+          if (!probe || Number(probe.has_tables) === 0) {
+            await adapter.batch(INITIAL_SCHEMA_STATEMENTS.map((sql) => ({ sql })));
+          }
+          if (!probe || Number(probe.has_upgrades) === 0) {
+            for (const upgrade of SCHEMA_UPGRADE_STATEMENTS) {
+              try {
+                await adapter.execute(upgrade);
+              } catch {
+                // Column or index already exists
+              }
+            }
+          }
+          globalThis.__ccrD1Migrated = true;
+        })().finally(() => {
+          globalThis.__ccrD1MigratePromise = undefined;
+        });
       }
-      globalThis.__ccrD1Migrated = true;
+      await globalThis.__ccrD1MigratePromise;
     }
     return adapter;
   }

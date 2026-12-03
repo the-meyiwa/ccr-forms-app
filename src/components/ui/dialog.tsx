@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const DIALOG_EXIT_MS = 170;
+const DIALOG_EXIT_MS = 135;
 
 export function Dialog({
   open,
@@ -41,7 +41,7 @@ export function Dialog({
     }
   }, [open]);
 
-  // Lock background scroll cleanly and preserve scroll position
+  // Lock background scroll cleanly
   useEffect(() => {
     if (!mounted) return;
     const prevOverflow = document.body.style.overflow;
@@ -51,7 +51,7 @@ export function Dialog({
     };
   }, [mounted]);
 
-  // Escape-to-close + initial focus inside dialog
+  // Escape-to-close + immediate focus inside dialog on next frame (zero 30ms artificial delay)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -60,17 +60,17 @@ export function Dialog({
     window.addEventListener("keydown", onKeyDown);
 
     const prevFocused = document.activeElement as HTMLElement | null;
-    const focusTimer = setTimeout(() => {
+    const raf = requestAnimationFrame(() => {
       const focusable = panelRef.current?.querySelector<HTMLElement>(
         'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
       );
-      if (focusable) focusable.focus();
-      else panelRef.current?.focus();
-    }, 30);
+      if (focusable) focusable.focus({ preventScroll: true });
+      else panelRef.current?.focus({ preventScroll: true });
+    });
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      clearTimeout(focusTimer);
+      cancelAnimationFrame(raf);
       prevFocused?.focus?.();
     };
   }, [open, onClose]);
@@ -80,12 +80,12 @@ export function Dialog({
   return createPortal(
     <div
       className={cn(
-        "fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-2 sm:p-4 transition-opacity",
+        "fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-2 sm:p-4 transition-opacity will-change-[opacity]",
         visible
-          ? "opacity-100 duration-[210ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
-          : "opacity-0 duration-[160ms] ease-in pointer-events-none"
+          ? "opacity-100 duration-[165ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
+          : "opacity-0 duration-[130ms] ease-in pointer-events-none"
       )}
-      style={{ backgroundColor: "rgba(0, 0, 0, 0.48)" }}
+      style={{ backgroundColor: "rgba(0, 0, 0, 0.46)" }}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -98,10 +98,10 @@ export function Dialog({
         tabIndex={-1}
         data-surface="dialog"
         className={cn(
-          "flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none transition-[opacity,transform]",
+          "flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-md border border-[var(--border-primary)] bg-[var(--bg-elevated)] shadow-lg outline-none transition-[opacity,transform] will-change-[opacity,transform]",
           visible
-            ? "opacity-100 translate-y-0 duration-[210ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
-            : "opacity-0 translate-y-2 duration-[160ms] ease-in",
+            ? "opacity-100 translate-y-0 duration-[165ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
+            : "opacity-0 translate-y-1.5 duration-[130ms] ease-in",
           maxWidth
         )}
       >
@@ -122,7 +122,7 @@ export function Dialog({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[120ms] cursor-pointer shrink-0"
+            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-[100ms] cursor-pointer shrink-0"
             aria-label="Close dialog"
           >
             <X className="h-4 w-4" />

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   FileText,
   MessageSquare,
@@ -100,30 +101,24 @@ function formatActivityLabel(item: DashboardData["recentActivity"][number]): str
 
 export default function DashboardPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { theme } = useTheme();
   const { toast } = useToast();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
   const [includeDemo, setIncludeDemo] = useState(true);
   const [quickCreating, setQuickCreating] = useState<string | null>(null);
 
-  const load = useCallback(async (withDemo: boolean) => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/dashboard?includeDemo=${withDemo}`);
+  const { data, isLoading } = useQuery<DashboardData>({
+    queryKey: ["dashboard", includeDemo],
+    queryFn: async () => {
+      const res = await fetch(`/api/dashboard?includeDemo=${includeDemo}`);
       if (!res.ok) throw new Error("Failed to load dashboard");
-      const json = (await res.json()) as DashboardData;
-      setData(json);
-    } catch {
-      toast({ title: "Could not load dashboard metrics", variant: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
+      return (await res.json()) as DashboardData;
+    },
+    placeholderData: (prev) => prev,
+    staleTime: 25_000,
+  });
 
-  useEffect(() => {
-    load(includeDemo);
-  }, [includeDemo, load]);
+  const loading = isLoading && !data;
 
   async function quickCreate(mode: "form_only" | "conversational_only") {
     setQuickCreating(mode);
@@ -142,6 +137,8 @@ export default function DashboardPage() {
       });
       const created = await res.json();
       if (!res.ok) throw new Error(created.error ?? "Failed");
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
       router.push(`/projects/${created.project.id}?tab=builder`);
     } catch (err) {
       toast({
