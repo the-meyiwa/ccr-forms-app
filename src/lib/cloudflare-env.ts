@@ -75,6 +75,11 @@ export interface CloudflareWorkerEnv {
   NEXT_PUBLIC_DEPLOYED_AT?: string;
   APP_RELEASE_NOTES?: string;
 
+  // Optional Google OAuth 2.0 / OIDC (configure secrets via Worker Secrets or .env.local)
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
+
   // Optional Supabase & App URL
   NEXT_PUBLIC_SUPABASE_URL?: string;
   NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;

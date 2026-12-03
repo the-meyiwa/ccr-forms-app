@@ -138,7 +138,7 @@ export async function getDb(): Promise<DbClient> {
           }>(
             `SELECT
               (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='uploaded_files') as has_tables,
-              (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_workspaces_public') as has_upgrades`
+              (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_users_google_sub') as has_upgrades`
           );
 
           if (!probe || Number(probe.has_tables) === 0) {

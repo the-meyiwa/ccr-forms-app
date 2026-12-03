@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   getAuthSession,
+  isGoogleOAuthConfigured,
   signInUser,
   signUpUser,
   clearSession,
@@ -13,10 +14,14 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 
 export async function GET() {
-  const session = await getAuthSession();
+  const [session, googleOAuthConfigured] = await Promise.all([
+    getAuthSession(),
+    isGoogleOAuthConfigured(),
+  ]);
   if (!session) {
     return NextResponse.json({
       authenticated: false,
+      googleOAuthConfigured,
       user: null,
       workspace: null,
       workspaces: [],
@@ -24,6 +29,7 @@ export async function GET() {
   }
   return NextResponse.json({
     authenticated: true,
+    googleOAuthConfigured,
     user: session.user,
     workspace: session.workspace,
     workspaces: session.workspaces,

@@ -7,10 +7,16 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useToast } from "@/components/providers";
 import { BrandLogo } from "@/components/brand-logo";
+import {
+  AuthDivider,
+  GoogleAuthButton,
+  useOAuthErrorNotice,
+} from "@/components/google-auth-button";
 
 export default function SignUpPage() {
   const router = useRouter();
   const { toast } = useToast();
+  useOAuthErrorNotice();
   const [name, setName] = useState("");
   const [workspaceName, setWorkspaceName] = useState("");
   const [affiliation, setAffiliation] = useState("");
@@ -64,7 +70,13 @@ export default function SignUpPage() {
           Set up your researcher account and initial workspace. You can create and switch between multiple workspaces anytime.
         </p>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <div className="mt-5">
+          <GoogleAuthButton mode="signup" />
+        </div>
+
+        <AuthDivider label="or sign up with email" />
+
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <Label htmlFor="signup-name">Full name</Label>
             <Input

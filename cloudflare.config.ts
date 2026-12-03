@@ -65,11 +65,11 @@ export default defineConfig({
       AI_TIMEOUT_MS: bindings.text("45000"),
       AI_MAX_RETRIES: bindings.text("2"),
 
-      NEXT_PUBLIC_APP_VERSION: bindings.text("1.3.0"),
-      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261203-v13"),
-      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-03T08:25:00Z"),
+      NEXT_PUBLIC_APP_VERSION: bindings.text("1.3.1"),
+      NEXT_PUBLIC_BUILD_ID: bindings.text("ccr-20261203-v131"),
+      NEXT_PUBLIC_DEPLOYED_AT: bindings.text("2026-12-03T09:33:00Z"),
       APP_RELEASE_NOTES: bindings.text(
-        "Sub-10ms Workspace Switcher, mobile drawer, and GPU-composited menu animations|Eliminated D1 cold-start DDL storm and N+1 Insights/Export database queries|Added React Query stale-while-revalidate caching and dynamic project tab code-splitting|Added live Web Vitals and Server-Timing runtime telemetry in Integrations"
+        "Added Sign in with Google (OAuth 2.0 + OpenID Connect with PKCE S256 & CSRF state verification)|Automatic account linking for existing verified emails and one-click workspace setup for new Google users"
       ),
 
       NEXT_PUBLIC_APP_URL: bindings.text("https://ccrforms.com"),

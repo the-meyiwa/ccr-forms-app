@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import bcrypt from "bcryptjs";
 import { getDb, newId, nowIso, logAudit, type DbClient } from "@/lib/db/sqlite";
+import { getEnvVar } from "@/lib/cloudflare-env";
 import { slugify } from "@/lib/utils";
 import type { User, Workspace } from "@/types/domain";
 
@@ -425,7 +426,13 @@ export async function signInUser(
   if (!row) {
     throw new Error("Invalid email or password.");
   }
-  const ok = bcrypt.compareSync(password, String(row.password_hash));
+  const storedHash = String(row.password_hash ?? "");
+  if (storedHash.startsWith("oauth:")) {
+    throw new Error(
+      "This account was created with Google. Use 'Continue with Google' or reset your password."
+    );
+  }
+  const ok = bcrypt.compareSync(password, storedHash);
   if (!ok) {
     throw new Error("Invalid email or password.");
   }
@@ -434,4 +441,127 @@ export async function signInUser(
   const session = await loadAuthSessionUncached();
   if (!session) throw new Error("Failed to establish session.");
   return session;
+}
+
+export async function isGoogleOAuthConfigured(): Promise<boolean> {
+  const [clientId, clientSecret] = await Promise.all([
+    getEnvVar("GOOGLE_CLIENT_ID"),
+    getEnvVar("GOOGLE_CLIENT_SECRET"),
+  ]);
+  return Boolean(clientId && clientSecret);
+}
+
+/**
+ * Signs in or registers a user authenticated via verified Google OpenID Connect profile.
+ * - Matches existing user by immutable `google_sub` first.
+ * - Safely links to an existing account with the same verified email (preserving all workspaces/projects).
+ * - Otherwise creates a new researcher account + initial workspace and establishes a standard `ccr_session`.
+ */
+export async function signInWithGoogle(profile: {
+  sub: string;
+  email: string;
+  name: string;
+  avatarUrl?: string | null;
+}): Promise<{ session: SessionContext; isNewUser: boolean }> {
+  const db = await getDb();
+  const email = profile.email.trim().toLowerCase();
+  const sub = profile.sub.trim();
+  const cleanName = profile.name.trim() || email.split("@")[0] || "Researcher";
+  const avatarUrl = profile.avatarUrl?.trim() || null;
+  const ts = nowIso();
+
+  // 1. Lookup by Google immutable subject ID or verified email
+  let existing = await db.queryOne(
+    "SELECT * FROM users WHERE google_sub = ?",
+    sub
+  );
+  if (!existing) {
+    existing = await db.queryOne("SELECT * FROM users WHERE email = ?", email);
+  }
+
+  let userId: string;
+  let isNewUser = false;
+
+  if (existing) {
+    userId = String(existing.id);
+    const needsSubLink = !existing.google_sub;
+    const needsAvatar = !existing.avatar_url && Boolean(avatarUrl);
+    if (needsSubLink || needsAvatar) {
+      await db.execute(
+        `UPDATE users
+         SET google_sub = COALESCE(google_sub, ?),
+             avatar_url = COALESCE(avatar_url, ?),
+             updated_at = ?
+         WHERE id = ?`,
+        sub,
+        avatarUrl,
+        ts,
+        userId
+      );
+    }
+    await createSessionForUser(userId);
+  } else {
+    isNewUser = true;
+    userId = newId();
+    const wsId = newId();
+    // Non-bcrypt sentinel prevents accidental password login until the user explicitly sets a password
+    const oauthPasswordSentinel = `oauth:google:${crypto.randomBytes(24).toString("hex")}`;
+    const handle = await generateUniqueHandle(db, cleanName);
+    const wsName = `${cleanName}'s Workspace`;
+    const wsSlug = await generateUniqueWorkspaceSlug(db, wsName);
+
+    await db.batch([
+      {
+        sql: `INSERT INTO users (id, email, password_hash, google_sub, name, handle, avatar_url, affiliation, bio, research_interests, is_public, onboarding_completed, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', 1, 0, ?, ?)`,
+        params: [
+          userId,
+          email,
+          oauthPasswordSentinel,
+          sub,
+          cleanName,
+          handle,
+          avatarUrl,
+          ts,
+          ts,
+        ],
+      },
+      {
+        sql: `INSERT INTO workspaces (id, name, slug, description, is_public, owner_id, created_at, updated_at)
+              VALUES (?, ?, ?, '', 1, ?, ?, ?)`,
+        params: [wsId, wsName, wsSlug, userId, ts, ts],
+      },
+      {
+        sql: `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
+              VALUES (?, ?, ?, 'owner', ?)`,
+        params: [newId(), wsId, userId, ts],
+      },
+    ]);
+
+    await logAudit({
+      workspaceId: wsId,
+      userId,
+      action: "auth.google_signup",
+      entityType: "user",
+      entityId: userId,
+      metadata: { workspace_slug: wsSlug },
+    });
+
+    await createSessionForUser(userId, wsId);
+  }
+
+  const session = await loadAuthSessionUncached();
+  if (!session) throw new Error("Failed to establish Google sign-in session.");
+
+  if (!isNewUser) {
+    await logAudit({
+      workspaceId: session.workspace.id,
+      userId,
+      action: "auth.google_signin",
+      entityType: "user",
+      entityId: userId,
+    });
+  }
+
+  return { session, isNewUser };
 }

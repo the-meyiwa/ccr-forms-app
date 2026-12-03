@@ -16,11 +16,17 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 import { useTheme, useToast } from "@/components/providers";
 import { BrandLogo } from "@/components/brand-logo";
+import {
+  AuthDivider,
+  GoogleAuthButton,
+  useOAuthErrorNotice,
+} from "@/components/google-auth-button";
 
 export function LandingAuthPortal() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
+  useOAuthErrorNotice();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -148,7 +154,13 @@ export function LandingAuthPortal() {
               Access your research workspaces, forms, interviews, and reports.
             </p>
 
-            <form onSubmit={handleSignIn} className="mt-5 space-y-4">
+            <div className="mt-5">
+              <GoogleAuthButton mode="signin" />
+            </div>
+
+            <AuthDivider />
+
+            <form onSubmit={handleSignIn} className="space-y-4">
               <div>
                 <Label htmlFor="signin-email">Work email</Label>
                 <Input
